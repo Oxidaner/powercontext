@@ -19,9 +19,10 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import BinaryIO
 from uuid import uuid4
 
 from powercontext.builtin.plugins.host_protocol import SpoolBodyRef
@@ -44,7 +45,7 @@ class UploadSpoolManager:
         root: Path | None = None,
         *,
         max_concurrent_spools: int = DEFAULT_MAX_CONCURRENT_SPOOLS,
-        max_in_flight_bytes: int = DEFAULT_MAX_IN_FLIGHT_BYTES,
+        max_in_flight_bytes: int | None = None,
     ) -> None:
         self.root = root
         self._temporary: TemporaryDirectory[str] | None = None
@@ -83,12 +84,29 @@ class UploadSpoolManager:
         finally:
             self._active -= 1
             self._in_flight -= spool.size
-            spool.path.unlink(missing_ok=True)
+            # Windows may still have a reader in a cancelled host. Process cleanup retries the tree.
+            with suppress(OSError):
+                spool.path.unlink(missing_ok=True)
 
-    def charge(self, size: int) -> None:
-        if self._in_flight + size > self._max_bytes:
+    def charge(self, size: int, ceiling: int) -> None:
+        # A lone request must fit even when the deployment raises its binary body limit.
+        budget = self._max_bytes if self._max_bytes is not None else max(DEFAULT_MAX_IN_FLIGHT_BYTES, ceiling)
+        if self._in_flight + size > budget:
             raise SpoolCapacityExceeded
         self._in_flight += size
+
+
+async def _write_chunk(stream: BinaryIO, part: memoryview) -> None:
+    # Cancelling the await cannot stop a native write. Keep the file open until it returns.
+    write = asyncio.get_running_loop().run_in_executor(None, stream.write, part)
+    try:
+        await asyncio.shield(write)
+    except asyncio.CancelledError:
+        while not write.done():
+            with suppress(asyncio.CancelledError, OSError):
+                await asyncio.shield(write)
+        write.exception()
+        raise
 
 
 class UploadSpool:
@@ -97,12 +115,12 @@ class UploadSpool:
         self.path = path
         self.size = 0
 
-    async def write(self, chunks: AsyncIterator[bytes]) -> SpoolBodyRef:
+    async def write(self, chunks: AsyncIterator[bytes], *, ceiling: int = 0) -> SpoolBodyRef:
         with os.fdopen(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
             async for chunk in chunks:
                 for start in range(0, len(chunk), SPOOL_CHUNK_BYTES):
                     part = memoryview(chunk)[start : start + SPOOL_CHUNK_BYTES]
-                    self.manager.charge(len(part))
+                    self.manager.charge(len(part), ceiling)
                     self.size += len(part)
-                    await asyncio.to_thread(stream.write, part)
+                    await _write_chunk(stream, part)
         return SpoolBodyRef(str(self.path), self.size)

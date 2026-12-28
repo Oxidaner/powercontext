@@ -551,12 +551,14 @@ class Store:
             return [dict(row) for row in (await connection.execute(statement)).mappings()]
 
     async def active_requests(self, keys):
-        statement = select(resources.c.resource_key, resources.c.value).where(
+        statement = select(resources.c.resource_key, resources.c.scope_id, resources.c.value).where(
             resources.c.resource_kind == "request", resources.c.resource_key.in_(keys)
         )
         async with self.engine.connect() as connection:
             return {
-                key for key, value in await connection.execute(statement) if value["state"] in {"pending", "processing"}
+                key: (scope, value)
+                for key, scope, value in await connection.execute(statement)
+                if value["state"] in {"pending", "processing"}
             }
 
     async def observation(self, scope, key, **fields):

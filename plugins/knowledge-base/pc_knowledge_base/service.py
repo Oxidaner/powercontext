@@ -23,12 +23,15 @@ import json
 import os
 import re
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import replace
 from functools import cache, partial
 from pathlib import Path
 from typing import Any, NoReturn, NotRequired, TypedDict
 
 import jieba
+from httpx import HTTPError
+from sqlalchemy.exc import SQLAlchemyError
 
 from pc_knowledge_base.checkpoints import ProcessingCheckpointStore, valid_vector
 from pc_knowledge_base.content import (
@@ -70,6 +73,7 @@ from powercontext.plugins import (
     ApiError,
     ArtifactSnapshot,
     InvalidContent,
+    ModelUnavailable,
     Rendering,
     SearchHit,
     SearchResult,
@@ -113,9 +117,13 @@ def _classify_content_error(error: Exception) -> str:
     return "processing_error"
 
 
+class _ProcessingBudgetYield(TimeoutError):
+    """The window must return control to Core before its hard timeout."""
+
+
 def _check_budget(deadline):
     if deadline is not None and asyncio.get_running_loop().time() >= deadline:
-        raise TimeoutError("Document processing budget expired")  # noqa: TRY003
+        raise _ProcessingBudgetYield("Document processing budget expired")  # noqa: TRY003
 
 
 class RetrievalHit(TypedDict):
@@ -641,16 +649,13 @@ class KnowledgeBase:
             },
         )
 
-    async def request_status(self, scope, row):
-        """Use committed publication to reconcile observations for every status read surface."""
-        key = row["resource_key"]
-        state = row["value"]
+    async def _reconcile_publication(self, scope, key, state, reader):
         document = state["pinned"]["document_id"]
         # Read the head first. If it has already advanced, the pinned revision is
         # immutable and can now distinguish this request's publication from a competing write.
-        current = await self.ctx.reads(scope).get(document)
+        current = await reader.get(document)
         expected = state["pinned"]["base_revision"] + 1
-        published = await self.ctx.reads(scope).get(document, revision=expected)
+        published = await reader.get(document, revision=expected)
         completed = published is not None and published.content.get("applied_request_id") == key
         conflicted = (
             not completed
@@ -660,11 +665,27 @@ class KnowledgeBase:
                 or (current is not None and current.lifecycle_state != "active")
             )
         )
+        # A conflicting edit can become visible while a Worker is still writing its batches.
+        terminal = completed or (conflicted and state.get("stage") == "prepared")
+        if terminal and state["state"] == "processing" and self.checkpoints is not None:
+            # Core may have committed the cursor before the Worker could acknowledge publication.
+            # A failed repair must not hide the authoritative outcome from status readers.
+            error = ContentError("Document changed during processing") if conflicted else None
+            with suppress(OSError, SQLAlchemyError, RuntimeError):
+                await self._finish(scope, key, error=error)
+        return expected if completed else None, conflicted
+
+    async def request_status(self, scope, row):
+        """Use committed publication to reconcile observations for every status read surface."""
+        key = row["resource_key"]
+        state = row["value"]
+        revision, conflicted = await self._reconcile_publication(scope, key, state, self.ctx.reads(scope))
+        completed = revision is not None
         return {
             "request_id": key,
-            "document_id": document,
+            "document_id": state["pinned"]["document_id"],
             "relative_path": state["pinned"]["relative_path"],
-            "published_revision": expected if completed else None,
+            "published_revision": revision,
             "error_category": None if completed else "conflict" if conflicted else state.get("error_category"),
             "stage": "published" if completed else "failed" if conflicted else state.get("stage"),
             "preflight": state.get("preflight"),
@@ -760,7 +781,10 @@ class KnowledgeBase:
         cached, cached_counts = await self._load_cached_parse(digest, adapter.capability.format, profile)
         if cached is not None:
             # Resuming the same request must retain source counts independent of parse coverage.
-            if state.get("preflight", {}).get("status") != "passed":
+            if (
+                state.get("parsed_result_id") != cached.result_id
+                or state.get("preflight", {}).get("status") != "passed"
+            ):
                 await self._preflight_cached(scope, key, pinned, adapter, cached, cached_counts)
             return cached
         data = await asyncio.to_thread(self.snapshots.read, pinned["snapshot"], digest)
@@ -837,6 +861,23 @@ class KnowledgeBase:
             if self.checkpoints is not None:
                 await asyncio.to_thread(self.checkpoints.discard, key)
 
+    async def cleanup_checkpoints(self, request=None, writer=None):
+        if self.checkpoints is None:
+            return
+        keys = await asyncio.to_thread(self.checkpoints.pending_keys)
+        if not keys:
+            return
+        active = await self.store.active_requests(keys)
+        for key in set(keys).difference(active):
+            await asyncio.to_thread(self.checkpoints.discard, key)
+        # Host setup has no caller. Only a Worker can check Core here, within its own Scope.
+        if request is not None:
+            # The normal window path already checks for replayed publications.
+            window = {source.projection["key"] for source in request.sources}
+            for key, (owner, state) in active.items():
+                if owner == request.scope_id and key not in window and state["state"] == "processing":
+                    await self._reconcile_publication(owner, key, state, writer)
+
     async def _window(self, request):
         items = []
         for source in request.sources:
@@ -876,7 +917,13 @@ class KnowledgeBase:
             "manually_modified": False,
         }
         result = state.get("result_id")
-        if result and await self.store._result_exists(scope, document, result, state["total_chunks"]):
+        if (
+            result
+            and can_reuse_parse(
+                state.get("parsed_result_id"), pinned["content_digest"], adapter.capability.format, profile
+            )
+            and await self.store._result_exists(scope, document, result, state["total_chunks"])
+        ):
             return {
                 **base,
                 "parsed_result_id": state["parsed_result_id"],
@@ -899,6 +946,7 @@ class KnowledgeBase:
                 scope,
                 key,
                 stage="parsed",
+                result_id=None,
                 parsed_result_id=parsed.result_id,
                 parse_coverage=coverage,
                 warnings=coverage["warnings"],
@@ -921,12 +969,26 @@ class KnowledgeBase:
         except ContentError:
             raise
         except Exception as error:
+            if await self._retry_without_attempt(scope, key, state, error):
+                await self.store.observation(scope, key, attempt_count=attempts - 1, last_error=type(error).__name__)
+                raise
             if attempts >= self._max_processing_attempts:
                 await self._exhausted(scope, key)
                 return None
             await self.store.observation(scope, key, last_error=type(error).__name__)
             raise
         return manifest
+
+    async def _retry_without_attempt(self, scope, key, state, error):
+        if isinstance(error, _ProcessingBudgetYield):
+            saved = (await self.store.resource(scope, "request", key))["value"]
+            new_parse = saved["parsed_result_id"] != state.get("parsed_result_id")
+            return new_parse or saved.get("embedded_chunks", 0) > state.get("embedded_chunks", 0)
+        # A bare document timeout can repeat without progress. Network and storage failures
+        # belong to Core's backoff, even when this would otherwise be the final attempt.
+        if isinstance(error, TimeoutError):
+            return error.errno is not None
+        return isinstance(error, (ModelUnavailable, HTTPError, SQLAlchemyError, OSError))
 
     async def _exhausted(self, scope, key):
         await self._finish(
@@ -944,6 +1006,7 @@ class KnowledgeBase:
                 pass
             return
         await self.settings(scope)
+        await self.cleanup_checkpoints(request, writer)
         prepared = []
         for _, source, state in await self._window(request):
             key = source.projection["key"]
@@ -2172,10 +2235,6 @@ async def setup(ctx):
     await asyncio.to_thread(snapshots.cleanup_orphan_temporaries)
     if kb.parse_cache is not None:
         await asyncio.to_thread(kb.parse_cache.cleanup_orphan_temporaries)
-    if kb.checkpoints is not None:
-        keys = await asyncio.to_thread(kb.checkpoints.pending_keys)
-        if keys:
-            active = await store.active_requests(keys)
-            for key in set(keys) - active:
-                await asyncio.to_thread(kb.checkpoints.discard, key)
+    if ctx.scope_id is None:
+        await kb.cleanup_checkpoints()
     return kb

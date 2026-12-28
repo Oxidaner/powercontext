@@ -261,8 +261,13 @@ class Snapshots:
             key = f"sha256/{digest[:2]}/{digest}"
             target = self.root / key
             target.parent.mkdir(parents=True, exist_ok=True)
-            if not target.exists():
+            try:
                 os.replace(temporary, target)
+            except PermissionError:
+                # Windows readers can deny replacement. Only reuse a verified copy in that case.
+                if not target.is_file():
+                    raise
+                self.verify(key, digest)
         return key, digest, size, head
 
     def cleanup_orphan_temporaries(self, *, min_age_seconds: float = 0.0):
@@ -289,8 +294,13 @@ class Snapshots:
         return size
 
     def read(self, key, digest):
+        from opendal import exceptions
+
         self._path(key, digest)
-        data = self.operator.read(key)
+        try:
+            data = self.operator.read(key)
+        except (exceptions.Unexpected, exceptions.PermissionDenied, exceptions.RateLimited) as error:
+            raise OSError("Snapshot storage unavailable") from error  # noqa: TRY003
         if hashlib.sha256(data).hexdigest() != digest:
             raise ContentError("Snapshot checksum mismatch")  # noqa: TRY003
         return data

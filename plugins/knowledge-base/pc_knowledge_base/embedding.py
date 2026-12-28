@@ -21,8 +21,11 @@ import importlib.metadata
 import threading
 from pathlib import Path
 
+from httpx import HTTPError
+
 from pc_knowledge_base.content import ContentError
 from pc_knowledge_base.models import identity
+from powercontext.plugins import ModelUnavailable
 
 
 class Embedding:
@@ -64,13 +67,18 @@ class Embedding:
                     "special_tokens_map.json",
                     "model_optimized.onnx",
                 ]
-                model_path = (
-                    str(cached)
-                    if all((cached / name).is_file() for name in files)
-                    else snapshot_download(
-                        "Qdrant/bge-small-zh-v1.5", revision=self.revision, cache_dir=self.cache, allow_patterns=files
-                    )
-                )
+                if all((cached / name).is_file() for name in files):
+                    model_path = str(cached)
+                else:
+                    try:
+                        model_path = snapshot_download(
+                            "Qdrant/bge-small-zh-v1.5",
+                            revision=self.revision,
+                            cache_dir=self.cache,
+                            allow_patterns=files,
+                        )
+                    except (HTTPError, OSError, RuntimeError) as error:
+                        raise ModelUnavailable("Embedding model download unavailable") from error  # noqa: TRY003
                 self._model = TextEmbedding(model_name=self.model_name, specific_model_path=model_path, threads=2)
             # This pinned model uses the same unprefixed input for queries and passages. Validate
             # with a separate, non-truncating tokenizer before invoking inference.

@@ -25,7 +25,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import create_autospec, mock_open
 
+import httpx
 import pytest
+from sqlalchemy.exc import OperationalError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "plugins" / "knowledge-base"))
 from pc_knowledge_base.content import (
@@ -36,12 +38,12 @@ from pc_knowledge_base.content import (
     Snapshots,
     temporary_file,
 )
-from pc_knowledge_base.parser_contract import ParseWarning, PreflightCounts
+from pc_knowledge_base.parser_contract import ParseWarning, PreflightCounts, parsed_result_id
 from pc_knowledge_base.service import KnowledgeBase
 from pc_knowledge_base.store import Store
 
 from powercontext.builtin.plugins.storage import SQLitePluginStorage
-from powercontext.plugins import ApiError
+from powercontext.plugins import ApiError, ModelUnavailable
 
 pytest.importorskip("opendal")
 
@@ -87,12 +89,24 @@ def test_invalid_image_signature_stops_at_first_complete_header(tmp_path, size):
     assert not list((snapshots.root / "sha256").glob("*/*"))
 
 
+def test_reupload_repairs_truncated_snapshot(tmp_path):
+    snapshots = Snapshots(tmp_path / "snapshots", [])
+    data = b"original contents"
+    key, digest = snapshots.save(data)
+    (snapshots.root / key).write_bytes(data[:4])
+    with pytest.raises(ContentError, match="checksum"):
+        snapshots.read(key, digest)
+    assert snapshots.save(data) == (key, digest)
+    assert snapshots.read(key, digest) == data
+
+
 class Writer:
     def __init__(self):
         self.history = {}
         self.sources = self
         self.caller = SimpleNamespace(principal_id="contributor")
         self.pending = []
+        self.commits = 0
 
     def reads(self, scope):
         return self
@@ -113,6 +127,7 @@ class Writer:
     @asynccontextmanager
     async def transaction(self):
         yield self
+        self.commits += 1
 
     async def put(self, document, *, content, expected_revision, **kwargs):
         revisions = self.history.setdefault(document, {})
@@ -456,6 +471,182 @@ def test_resume_only_missing_batches(tmp_path, interruption):
             assert report["preflight"]["pages"] == 1000
             assert report["total_chunks"] == len({t for batch in batches for t in batch}) == sum(map(len, batches))
             assert not list((tmp_path / "processing-checkpoints").iterdir())
+
+    asyncio.run(scenario())
+
+
+def test_model_download_unavailable_then_recovers(tmp_path, monkeypatch):
+    pytest.importorskip("fastembed")
+    import huggingface_hub
+    from pc_knowledge_base.embedding import Embedding as LocalEmbedding
+
+    def unavailable(*args, **kwargs):
+        request = httpx.Request("GET", "https://model.invalid/download")
+        httpx.Response(503, request=request).raise_for_status()
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", unavailable)
+    local = LocalEmbedding("BAAI/bge-small-zh-v1.5", str(tmp_path / "models"))
+
+    class Recovering(Embedding):
+        down = True
+
+        async def embed(self, texts):
+            if self.down:
+                return await local.embed(texts)
+            return await super().embed(texts)
+
+    async def scenario():
+        writer = Writer()
+        model = Recovering()
+        async with library(tmp_path, writer, model) as kb:
+            receipt = await upload(kb, "outage", b"available after recovery")
+            for _ in range(4):
+                with pytest.raises(ModelUnavailable) as error:
+                    await process(kb, writer)
+                assert isinstance(error.value.__cause__, httpx.HTTPStatusError)
+                report = await status(kb, receipt)
+                assert report["state"] == "processing" and report["attempt_count"] == 0
+                assert not writer.history and writer.commits == 0
+            model.down = False
+            await process(kb, writer)
+            assert (await status(kb, receipt))["published_revision"] == 1 and writer.commits == 1
+
+    asyncio.run(scenario())
+
+
+def test_infrastructure_errors_preserve_document_failure_count(tmp_path):
+    failures = [
+        RuntimeError("document failed"),
+        ConnectionError("offline"),
+        OperationalError("insert", {}, OSError("storage unavailable")),
+        httpx.ConnectTimeout("model service unavailable"),
+        OSError("disk full"),
+    ]
+
+    class Interrupted(Embedding):
+        async def embed(self, texts):
+            if failures:
+                raise failures.pop(0)
+            return await super().embed(texts)
+
+    async def scenario():
+        writer = Writer()
+        async with library(tmp_path, writer, Interrupted()) as kb:
+            receipt = await upload(kb, "interrupted", b"resume after outage")
+            while failures:
+                with pytest.raises(type(failures[0])):
+                    await process(kb, writer)
+                assert (await status(kb, receipt))["attempt_count"] == 1
+                assert writer.commits == 0
+            await process(kb, writer)
+            assert (await status(kb, receipt))["published_revision"] == 1
+
+    asyncio.run(scenario())
+
+
+def test_progress_across_five_soft_budget_yields(tmp_path, monkeypatch):
+    batches = []
+    elapsed = 0
+
+    class Slow(Embedding):
+        async def embed(self, texts):
+            nonlocal elapsed
+            batches.append(texts[0])
+            elapsed += 500
+            return await super().embed(texts)
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+        monkeypatch.setattr(loop, "time", lambda: clock() + elapsed)
+        writer = Writer()
+        data = "\n\n".join(f"# Section {i}\n\nDetails {i}" for i in range(5)).encode()
+        async with library(tmp_path, writer, Slow(), embedding_batch_size=1) as kb:
+            receipt = await upload(kb, "slow", data)
+            for completed in range(1, 6):
+                with pytest.raises(TimeoutError, match="budget"):
+                    await process(kb, writer)
+                report = await status(kb, receipt)
+                assert report["embedded_chunks"] == completed and report["attempt_count"] == 0
+                assert writer.commits == 0 and not writer.history
+            await process(kb, writer)
+            assert (await status(kb, receipt))["published_revision"] == 1
+            assert len(batches) == len(set(batches)) == 5
+
+    asyncio.run(scenario())
+
+
+def test_unpinned_request_reparses_after_profile_change(tmp_path):
+    class Interrupted(Writer):
+        async def put(self, document, **kwargs):
+            raise asyncio.CancelledError
+
+    original = PARSERS[".md"]
+    profile = original.profile().model_copy(update={"version": "new"})
+    parsed = []
+
+    def parse(data, limits):
+        parsed.append(data)
+        return original.parse(b"new parser output", limits)
+
+    async def scenario():
+        writer = Interrupted()
+        data = b"original bytes"
+        async with library(tmp_path, writer) as kb:
+            receipt = await upload(kb, "legacy", data)
+            key = receipt["request_id"]
+            pinned = (await kb.store.resource("s", "request", key))["value"]["pinned"]
+            pinned.pop("parser_profile")
+            await kb.store.observation("s", key, pinned=pinned)
+            with pytest.raises(asyncio.CancelledError):
+                await process(kb, writer)
+            assert (await status(kb, receipt))["stage"] == "prepared"
+        resumed = Writer()
+        resumed.pending = writer.pending
+        adapter = replace(original, profile=lambda: profile, parse=parse)
+        async with library(tmp_path, resumed, parsers={".md": adapter}) as kb:
+            await process(kb, resumed)
+            published = (await resumed.get(receipt["document_id"])).content
+            assert parsed == [data]
+            assert published["parser_profile"] == profile.model_dump(mode="json")
+            assert published["parsed_result_id"] == parsed_result_id(pinned["content_digest"], "markdown", profile)
+            blocks = await kb.store.blocks("s", receipt["document_id"], published["result_id"])
+            assert blocks[0]["text"] == "new parser output"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reconcile_by", ["status", "next_window"])
+def test_crash_after_core_commit_reconciles_checkpoint(tmp_path, reconcile_by):
+    class Interrupted(Writer):
+        @asynccontextmanager
+        async def transaction(self):
+            async with super().transaction() as tx:
+                yield tx
+            if self.commits == 1:
+                self.pending.clear()  # Core committed the cursor, so this source is never redelivered.
+                raise asyncio.CancelledError
+
+    async def scenario():
+        writer = Interrupted()
+        async with library(tmp_path, writer) as kb:
+            receipt = await upload(kb, "committed", b"only one publication")
+            key = receipt["request_id"]
+            with pytest.raises(asyncio.CancelledError):
+                await process(kb, writer)
+            checkpoint = tmp_path / "processing-checkpoints" / key
+            assert checkpoint.is_dir() and not writer.pending
+            assert (await kb.store.resource("s", "request", key))["value"]["state"] == "processing"
+        async with library(tmp_path, writer) as restarted:
+            if reconcile_by == "status":
+                assert (await status(restarted, receipt))["published_revision"] == 1
+            else:
+                await upload(restarted, "later", b"later work", "later.md")
+                await process(restarted, writer)
+            assert not checkpoint.exists()
+            state = (await restarted.store.resource("s", "request", key))["value"]
+            assert state["state"] == "completed" and state["stage"] == "published"
+            assert len(writer.history[receipt["document_id"]]) == 1
 
     asyncio.run(scenario())
 

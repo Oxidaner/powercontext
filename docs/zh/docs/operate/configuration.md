@@ -80,7 +80,7 @@ Server 环境变量统一使用 `POWERCONTEXT_SERVER_` 前缀。
 | `POWERCONTEXT_SERVER_HTTP_MAX_CONCURRENT_REQUESTS` | `64` | 每进程并发外部 HTTP 请求上限（含流式响应），正整数 |
 | `POWERCONTEXT_SERVER_PLUGINS_DIR` | 未设置 | 插件目录，每个子目录为一个插件；见[编写插件](../develop/plugins.md) |
 | `POWERCONTEXT_SERVER_PLUGINS_RESCAN_SECONDS` | `60` | 插件目录扫描间隔秒数；`0` 表示仅启动时加载 |
-| `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `33554432` | 插件转发接口（`/v1/plugins/{name}/api/...` 及 Dashboard 插件页）的请求体与响应体上限 |
+| `POWERCONTEXT_SERVER_PLUGIN_API_MAX_BODY_BYTES` | `50000000` | 插件转发接口（`/v1/plugins/{name}/api/...` 及 Dashboard 插件页）的请求体与响应体上限 |
 | `POWERCONTEXT_SERVER_PLUGIN_HOST_PROCESSES` | `{}` | 按插件名覆盖宿主进程上限的 JSON 对象，例如 `{"knowledge-base": 4}` |
 | `POWERCONTEXT_SERVER_PLUGIN_TOTAL_HOST_PROCESSES` | 未设置 | 每 Server 进程内所有插件宿主进程总数上限（每插件首个常驻进程不计入） |
 | `POWERCONTEXT_SERVER_SOURCE_CONTENT_MAX_CHARS` | `200000` | 单条 Content Source 写入字符上限（`1`–`1000000`），通过 `GET /v1/source-limits` 返回；调低后不影响已存读取，但可能拒绝按 20 万准备的内置集成写入 |

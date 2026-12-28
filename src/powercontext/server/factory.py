@@ -160,6 +160,13 @@ class _MetricsEndpoint:
         return Response(encoder(self._metrics.registry), media_type=content_type)
 
 
+def _configure_plugin_uploads(app: FastAPI, settings: ServerSettings) -> None:
+    app.state.plugin_api_max_body_bytes = settings.plugin_api_max_body_bytes
+    if settings.plugins_dir is not None:
+        app.state.upload_spool = UploadSpoolManager(powercontext_data_dir() / "plugin-upload-spool")
+        app.state.upload_spool.open()
+
+
 def create_server_app(  # noqa: C901
     *,
     settings: ServerSettings | None = None,
@@ -420,9 +427,7 @@ def create_server_app(  # noqa: C901
                 )
                 await _remove_legacy_topic_owners(active_access_control)
             readiness_probe.bind(runtime)
-            app.state.plugin_api_max_body_bytes = resolved.plugin_api_max_body_bytes
-            app.state.upload_spool = UploadSpoolManager(powercontext_data_dir() / "plugin-upload-spool")
-            app.state.upload_spool.open()
+            _configure_plugin_uploads(app, resolved)
             app.state.application = runtime
             app.state.dashboard_runtime = runtime
             app.state.access_control = active_access_control

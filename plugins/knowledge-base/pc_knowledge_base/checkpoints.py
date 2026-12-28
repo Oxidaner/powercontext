@@ -71,7 +71,7 @@ class ProcessingCheckpointStore:
                 raw = (directory / f"{previous}.batch").read_bytes()
                 if hashlib.sha256(raw).hexdigest() != previous:
                     return {}, None
-        except (FileNotFoundError, ValueError, AttributeError, KeyError, TypeError):
+        except (OSError, RecursionError, ValueError, AttributeError, KeyError, TypeError):
             return {}, None
 
     def save(self, key, profile, digest, vectors, head):

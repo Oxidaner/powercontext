@@ -4018,7 +4018,7 @@ async def _dispatch_plugin_api(name: str, path: str, http_request: Request, reso
                     raise PluginCallError(413, "request_too_large", "The request body is too large.")
                 if route.body == "binary" and ref is None:
                     spool = resources.enter_context(uploads.reserve())
-                    ref = await spool.write(_bounded_chunks(http_request, limit, raw))
+                    ref = await spool.write(_bounded_chunks(http_request, limit, raw), ceiling=ceiling)
                 elif route.body == "json" and raw is None:
                     if ref is not None:
                         raw = bytearray(await asyncio.to_thread(FilePath(ref.path).read_bytes))
@@ -4036,6 +4036,10 @@ async def _dispatch_plugin_api(name: str, path: str, http_request: Request, reso
             raise PluginCallError(422, "invalid_json", "The request body is not JSON.") from None
     elif route.body == "binary":
         body = ref if ref is not None else bytes(raw or b"")
+    elif ref is None and raw is None:
+        # Even an ignored body must pass admission before the host can perform a side effect.
+        async for _ in _bounded_chunks(http_request, ceiling, None):
+            pass
     result = await _call_plugin_host(
         http_request,
         host,
