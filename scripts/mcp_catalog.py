@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import sys
 from functools import lru_cache
 
 from fastmcp import Client
@@ -35,3 +37,9 @@ def server_mcp_tools() -> tuple[Tool, ...]:
             return tuple(await client.list_tools())
 
     return asyncio.run(inspect())
+
+
+if __name__ == "__main__":
+    tools = [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in server_mcp_tools()]
+    response = {"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}}
+    sys.stdout.buffer.write(json.dumps(response, ensure_ascii=False).encode("utf-8") + b"\n")

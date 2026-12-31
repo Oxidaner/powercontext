@@ -282,3 +282,24 @@ Proposal 包含名称、发现描述、instructions、validation 及精确 Sourc
 
 - **Readiness 状态码**：所有检查通过时 `/health/ready` 返回 HTTP `200 ready`；必选检查通过但已配置的推理检查失败或本地 Artifact Processing Supervisor 降级时返回 HTTP `200 degraded`；Runtime、数据库或已启用的认证/访问控制提供方不可用时返回 HTTP `503 not_ready`。数据库和推理检查使用 `ready`、`unavailable`、`timeout` 或 `misconfigured`；刻意不绑定 Runtime 时，`runtime` 检查返回 `not_ready`。
 - **临时上下文准备**：`POST /v1/context/prepare` 及对应 Python Client 方法返回有界的临时 `PreparedContext`（schema 为 `powercontext.prepared-context.v1`）。Runtime 召回 active Memory 与 approved Experience head 并统一控制总输出预算，Experience 条目内携带精确 Artifact 引用。该操作不提供 MCP 工具。
+
+### 离线测量 MCP 工具目录
+
+在仓库根目录执行以下命令，将完整的 `tools/list` 响应保存到新文件。导出脚本使用进程内的 Server，并启用 Handoff 报告（`get_handoff_report`）。脚本只列出工具定义，不调用工具。实际部署的 Server 可能提供不同的工具集。导出文件包含完整描述和 schema，请妥善保管。
+
+```bash
+uv run --locked python scripts/mcp_catalog.py > tools-list.json
+```
+
+也可以使用已保存的 UTF-8 JSON 响应，其中必须包含 `result.tools` 数组。如果某页返回 `nextCursor`，请用该游标继续获取后续页面，直到最后一页。将所有页面的工具合并成一个数组，确保工具名唯一且响应中不再包含后续页游标。
+
+使用 Python 3.11+ 单独运行报告脚本，无需安装依赖、提供凭据或访问网络。脚本只读文件，仅在内存中预览排除效果，不会修改 Server 或改变宿主加载的工具。
+
+```bash
+python3 scripts/mcp_catalog_size.py tools-list.json
+python3 scripts/mcp_catalog_size.py tools-list.json --exclude revise_candidate --exclude query_code --json
+```
+
+两种格式都列出原目录中最大的十个工具定义（大小相同时按名称排序）、排除前后的工具数量和数组大小、减少的字节数及百分比。可多次使用 `--exclude`，名称须精确匹配且区分大小写。重复名称只计一次；`removed` 和 `retained` 按目录顺序列出排除和保留的名称，`unknown` 列出未匹配的名称。报告不会输出定义正文。
+
+报告统计 `result.tools` 中的所有字段，不计响应外层结构，也不以文件大小为准。脚本用 Python 的 `json.dumps(…, ensure_ascii=False, separators=(",", ":"))` 重新序列化每个数组，按 UTF-8 计算字节数。方括号和逗号都计入，因此空数组 `[]` 也占两个字节。估算 Token 数时，将每个数组的字节数除以四并向上取整。宿主的加载方式、格式化和分词会影响实际上下文用量；估算值不代表实测模型用量或节省的费用。

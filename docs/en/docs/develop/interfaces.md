@@ -355,3 +355,33 @@ unavailable.
 the Runtime recalls active Memory and approved Experience heads, owns their shared selection and total output budget,
 and intentionally does not project the operation as an MCP tool. The public schema remains
 `powercontext.prepared-context.v1`; Experience items carry an exact Artifact reference inside the prepared content.
+
+### Measure the MCP catalog offline
+
+From the repository root, save a complete `tools/list` response to a new file. This helper uses the in-process Server
+with Handoff reporting enabled (`get_handoff_report`). It lists definitions without calling any tools. A deployed
+Server may expose a different set. Keep the export private: it contains full descriptions and schemas.
+
+```bash
+uv run --locked python scripts/mcp_catalog.py > tools-list.json
+```
+
+Alternatively, use a saved UTF-8 JSON response with a `result.tools` array. If a page has a `nextCursor`, follow it
+until the last page, then combine all pages into one array with unique tool names and no continuation cursor.
+
+Run the report separately with Python 3.11+. It needs no packages, credentials or network access. It reads the file
+without modifying it and previews exclusions in memory only. It does not change the Server or what a host loads.
+
+```bash
+python3 scripts/mcp_catalog_size.py tools-list.json
+python3 scripts/mcp_catalog_size.py tools-list.json --exclude revise_candidate --exclude query_code --json
+```
+
+Both formats show the original ten largest definitions (ties by name), counts and array sizes before and after,
+bytes removed and percentage reduction. Repeat `--exclude` for exact, case-sensitive names. Repeats count once;
+`removed` and `retained` follow catalog order, and `unknown` lists unmatched names. The report omits definition bodies.
+
+The report measures every field of `result.tools`, not the response envelope or file size. It reserializes each array
+as UTF-8 with Python's `json.dumps(…, ensure_ascii=False, separators=(",", ":"))`. Brackets and commas count, so even
+`[]` takes two bytes. Token estimates divide each array's bytes by four and round up. Host loading, formatting and
+tokenization affect actual context usage; the estimates do not measure model usage or billing savings.
