@@ -44,6 +44,7 @@ class _DashboardStaticFiles(StaticFiles):
 
 def mount_dashboard(app: FastAPI) -> None:
     from powercontext.server.dashboard.routes import router
+    from powercontext.server.dashboard.similar_memories import router as similar_memories_router
 
     app.mount(
         "/dashboard/static", _DashboardStaticFiles(directory=Path(__file__).parent / "static"), name="dashboard-static"
@@ -72,5 +73,6 @@ def mount_dashboard(app: FastAPI) -> None:
             response_model=None,
         )
     app.add_api_route("/dashboard/plugins/{name}", plugin_page, include_in_schema=False, response_model=None)
+    app.include_router(similar_memories_router, prefix="/dashboard", include_in_schema=False)
     app.include_router(router, prefix="/dashboard", include_in_schema=False)
     app.add_api_route("/", lambda: RedirectResponse("/dashboard/home"), include_in_schema=False)

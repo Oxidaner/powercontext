@@ -141,6 +141,25 @@ both accept `kind`, `tags` and `tag_match: "all" | "any"`, with limits of 1–10
 [Artifact tag API](manage-artifact-tags.md) with `{type: "artifact", family: "atomic-memory", artifact_id: "M"}`
 for new targets.
 
+## Compare related memories in the Dashboard
+
+Open an active Atomic Memory in **Memories**, then choose **Search this text in the current Scope**.
+Nothing is searched when the detail opens. Each search or retry sends one text-mode search with a limit of six;
+no Embedding provider is needed. The search uses the opened revision’s text, limited to its first 8,192 Unicode
+characters. Any shortening is stated, and **Text used for this search** shows the actual query.
+
+The list excludes the starting ID at every revision and shows up to five distinct active IDs in returned order.
+A shorter list is valid. Each candidate includes its text, kind and exact revision link. Choose **Compare exact
+revisions** to read both selected revisions side by side. Removed lines use strikethrough and added lines use
+underlining, with −/+ legends. Identical text is stated explicitly; punctuation, line breaks, Chinese text and
+version numbers are preserved. Matches are suggestions, without duplicate probabilities or conflict decisions.
+
+Editing either memory later does not change the selected revisions. An unavailable revision is reported without
+substitution. Switching Scope or encountering lost access clears the results and comparison and discards late
+responses. A failed search offers **Retry** and is distinct from an empty result. **Close comparison and results**
+clears the panel and leaves the other detail actions available. This flow uses the Dashboard sign-in session and
+existing permission checks; it does not modify content, tags or lifecycle state.
+
 ## Merge and restore
 
 `POST /v1/atomic-memory/merges` requires at least two exact active input references and state versions, plus result content:

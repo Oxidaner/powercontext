@@ -19,6 +19,20 @@ limitations under the License.
 <article class="document-view note-detail-grid">
   <div class="document-meta mb-3"><span>{{ t.get(item.kind,item.kind) }}</span><span class="badge {{ 'bg-blue-lt' if item.is_current else 'bg-secondary-lt' }}">{{ t.revision }} {{ item.revision }} · {{ t.current_revision if item.is_current else t.historical_revision }}</span></div>
   <section aria-label="{{ t.note_body }}" class="result-lead"><h2 class="visually-hidden">{{ t.note_body }}</h2><p class="note-text note-body">{{ item.text }}</p></section>
+  {% if item.state == 'active' and not record_only %}
+  {% set compare_labels = {'revision': t.revision, 'retry': t.retry} %}
+  {% for key, value in t.items() if key.startswith('similar_memory_') %}{% set _ = compare_labels.update({key: value}) %}{% endfor %}
+  <section class="card card-body my-3" data-memory-compare data-scope="{{ scope }}" data-start-id="{{ item.artifact_id }}" data-start-revision="{{ item.revision }}" data-labels='{{ compare_labels|tojson }}' data-language="{{ language }}">
+    <h2 class="h3">{{ t.similar_memory_title }}</h2>
+    <p class="text-secondary">{{ t.similar_memory_disclaimer }}</p>
+    <button class="btn btn-outline-primary" type="button" data-similar-search>{{ t.similar_memory_search }}</button>
+    <button class="btn btn-outline-secondary mt-2" type="button" data-similar-close hidden>{{ t.similar_memory_close }}</button>
+    <p class="small text-secondary mt-2 mb-0" data-similar-status aria-live="polite"></p>
+    <details data-similar-query hidden><summary>{{ t.similar_memory_query }}</summary><pre class="note-text mb-0"></pre></details>
+    <ul class="list-group mt-2" data-similar-results></ul>
+    <div class="mt-3" data-similar-comparison hidden></div>
+  </section>
+  {% endif %}
   <section aria-label="{{ t.note_version_record }}" class="mb-4">
     <h2 class="visually-hidden">{{ t.note_version_record }}</h2>
     {% include 'components/memory-metadata.html' %}
