@@ -704,6 +704,8 @@ def test_dashboard_restores_a_legacy_instruction_only_skill_revision(dashboard: 
     assert changed.status_code == 200, changed.text
     assert "- Run the approved compatibility tests." in unescape(changed.text)
     assert "+ Run a later set of tests." in unescape(changed.text)
+    assert "This revision contains instructions only. There is no package to download." in changed.text
+    assert "/dashboard/skill-download" not in changed.text
     assert 'action="/dashboard/rollback"' in changed.text
     assert "The content matches the current revision, so rollback is unavailable." in changed.text
     restored = _rollback(dashboard, scope, "skill", skill_id, 2)

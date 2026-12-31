@@ -1,0 +1,102 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+
+{% set package = data.skill.get('package') %}
+{% set error = errors.get('skill_package') %}
+<section id="skill-package" aria-labelledby="skill-files-heading">
+  <h2 id="skill-files-heading">{{ t.skill_files }} · {{ t.revision }} {{ data.skill.revision }}</h2>
+  {% if not package %}
+    <p class="text-secondary">{{ t.skill_no_package }}</p>
+  {% elif error %}
+    <div role="alert" class="alert alert-warning">
+      {{ t.error_403 if error.status in [401, 403] else t.skill_package_missing if error.status in [404, 410] else t.skill_package_failed }}
+      <a href="{{ link(fragment='skill-package') }}">{{ t.source_retry }}</a>
+    </div>
+  {% else %}
+    <div data-inventory>
+      <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-3">
+        <span>{{ t.skill_file_count }}: {{ package.file_count }} · ZIP: {{ package.archive_size }} B · {{ t.skill_unpacked }}: {{ package.uncompressed_size }} B</span>
+        <button class="btn btn-primary btn-sm" type="button"
+                data-download="{{ link('skill-download', artifact=data.skill.artifact_id, revision=data.skill.revision, archive_size=package.archive_size, archive_digest=package.archive_digest) }}"
+                data-size="{{ package.archive_size }}" data-filename="skill-r{{ data.skill.revision }}.zip">{{ t.skill_download }}</button>
+      </div>
+      {% for directory, entries in skill_directories.items() %}
+        <h3 class="h5 text-secondary mt-3 mb-1">
+          {% if directory.split('/')[0] == 'references' %}{{ t.skill_references }} · {% elif directory.split('/')[0] == 'scripts' %}{{ t.skill_scripts }} · {% endif %}
+          <bdi>{{ directory or '.' }}/</bdi>
+        </h3>
+        <ul class="list-group list-group-flush">
+          {% for entry in entries %}
+            <li class="list-group-item px-0 py-2 d-flex flex-wrap align-items-center gap-2">
+              <code class="text-break me-auto"><bdi>{{ entry.path }}</bdi></code>
+              {% if entry.path == 'SKILL.md' %}<span class="badge bg-blue-lt">{{ t.skill_instructions }}</span>{% endif %}
+              <span class="text-secondary small">{{ entry.size }} B</span>
+              <span class="badge {{ 'bg-orange-lt' if entry.executable else 'bg-secondary-lt' }}">{{ t.skill_executable if entry.executable else t.skill_not_executable }}</span>
+            </li>
+          {% endfor %}
+        </ul>
+      {% endfor %}
+    </div>
+    <div role="status" class="text-secondary"></div>
+    <a href="{{ link(fragment='skill-package') }}" hidden>{{ t.source_retry }}</a>
+    <script>
+      me().run(panel => {
+        const inventory = panel.querySelector('[data-inventory]');
+        const button = panel.querySelector('[data-download]');
+        const status = panel.querySelector('[role=status]');
+        const reload = panel.querySelector('a');
+        const controller = new AbortController();
+        const {signal} = controller;
+        const clear = message => {
+          controller.abort();
+          inventory.remove();
+          status.textContent = message;
+          reload.hidden = false;
+        };
+        const workspace = panel.closest('#workspace');
+        workspace.addEventListener('htmx:beforeRequest', event => {
+          if (event.detail.target === workspace) clear('');
+        }, {signal});
+        panel.addEventListener('htmx:beforeCleanupElement', () => controller.abort(), {signal});
+        window.addEventListener('pagehide', () => clear(''), {signal});
+        window.addEventListener('popstate', () => clear(''), {signal});
+        button.addEventListener('click', async () => {
+          button.disabled = true;
+          status.textContent = {{ t.loading|tojson }};
+          const failed = {{ t.skill_package_failed|tojson }};
+          try {
+            const response = await fetch(button.dataset.download, {method: 'POST', signal, redirect: 'error'});
+            if ([401, 403].includes(response.status)) return clear({{ t.error_403|tojson }});
+            if ([404, 410].includes(response.status)) return clear({{ t.skill_package_missing|tojson }});
+            if (!response.ok || response.headers.get('Content-Type') !== 'application/zip') return clear(failed);
+            const archive = await response.blob();
+            if (signal.aborted || !panel.isConnected) return;
+            if (!archive.size || archive.size !== Number(button.dataset.size)) return clear(failed);
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(archive);
+            link.download = button.dataset.filename;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+            status.textContent = '';
+            button.disabled = false;
+          } catch {
+            if (!signal.aborted) clear(failed);
+          }
+        }, {signal});
+      });
+    </script>
+  {% endif %}
+</section>

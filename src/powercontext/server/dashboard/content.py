@@ -19,6 +19,7 @@ from typing import Any
 
 from fastapi import Request
 
+from powercontext.http._generated.models import SkillPackageFile, SkillPackageManifest
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.markdown import profile_html
 from powercontext.server.dashboard.navigation import positive_revision
@@ -169,6 +170,33 @@ async def load_record(api: DashboardAPI, request: Request, ctx: dict[str, Any], 
         )
 
 
+async def load_skill_manifest(api: DashboardAPI, ctx: dict[str, Any]) -> None:
+    skill = ctx["data"]["skill"]
+    if not skill or not skill.get("package"):
+        return
+    try:
+        response = await api.skill_package(ctx["scope"], skill["artifact_id"], skill["revision"])
+        manifest = SkillPackageManifest.model_validate(response)
+    except ReadError as error:
+        ctx["errors"]["skill_package"] = error
+        return
+    except ValueError:
+        ctx["errors"]["skill_package"] = ReadError(502, "invalid_manifest")
+        return
+    if (
+        manifest.package.model_dump() != skill["package"]
+        or len(manifest.files) != manifest.package.file_count
+        or sum(entry.size for entry in manifest.files) != manifest.package.uncompressed_size
+    ):
+        ctx["errors"]["skill_package"] = ReadError(502, "invalid_manifest")
+        return
+    directories: dict[str, list[SkillPackageFile]] = {}
+    for entry in manifest.files:
+        directory = entry.path.rpartition("/")[0]
+        directories.setdefault(directory, []).append(entry)
+    ctx["skill_directories"] = directories
+
+
 async def load_home(api: DashboardAPI, request: Request, ctx: dict[str, Any]) -> None:
     await asyncio.gather(
         load_notes(api, request, ctx),
@@ -203,6 +231,8 @@ async def load_content(api: DashboardAPI, request: Request, ctx: dict[str, Any])
         await load_processing(api, request, ctx)
     elif page in RECORDS:
         await load_record(api, request, ctx)
+        if page == "skill":
+            await load_skill_manifest(api, ctx)
 
 
 async def load_topics(api: DashboardAPI, request: Request, ctx: dict[str, Any]) -> None:

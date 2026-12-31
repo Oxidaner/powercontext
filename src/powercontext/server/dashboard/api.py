@@ -103,6 +103,14 @@ class DashboardAPI:
             f"/v1/scopes/{segment(scope)}/artifacts/{family}/{segment(artifact)}/revisions/{revision}"
         )
 
+    async def skill_package(
+        self, scope: str, artifact: str, revision: int, *, download: bool = False
+    ) -> dict[str, Any]:
+        return await self.read(
+            "/v1/skill/package/download" if download else "/v1/skill/package/manifest",
+            {"scope_id": scope, "artifact": {"family": "skill", "artifact_id": artifact, "revision": revision}},
+        )
+
     async def revision_history(self, scope, family, artifact, selected, *, cursor, compare, snapshot=None):
         """Authorize history and its optional write controls against the same read snapshot."""
         from powercontext.server.app import (

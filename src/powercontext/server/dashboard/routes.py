@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +30,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
 from pydantic import ValidationError
 
+from powercontext.http._generated.models import SkillPackageDownload
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
@@ -581,6 +584,37 @@ def validate_download(request: Request, scope: str, artifact: str) -> None:
         or len(query) != len(query.multi_items())
     ):
         raise ReadError(422, "invalid_request")
+
+
+@router.post("/skill-download")
+async def download_skill(request: Request) -> Response:
+    if not same_origin(request):
+        return Response(status_code=403)
+    query = request.query_params
+    scope, artifact = query.get("scope", ""), query.get("artifact", "")
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    api = DashboardAPI(request)
+    try:
+        validate_download(request, scope, artifact)
+        revision = positive_revision(query.get("revision"))
+        result = await api.skill_package(scope, artifact, revision, download=True)
+        download = SkillPackageDownload.model_validate(result)
+        archive = base64.b64decode(download.archive_base64, validate=True)
+    except ReadError as error:
+        return Response(status_code=error.status, headers=headers)
+    except ValueError:
+        return Response(status_code=502, headers=headers)
+    finally:
+        await api.client.aclose()
+    if (
+        str(download.package.archive_size) != query.get("archive_size")
+        or download.package.archive_digest != query.get("archive_digest")
+        or len(archive) != download.package.archive_size
+        or hashlib.sha256(archive).hexdigest() != download.package.archive_digest
+    ):
+        return Response(status_code=502, headers=headers)
+    headers["Content-Disposition"] = f'attachment; filename="skill-r{revision}.zip"'
+    return Response(archive, media_type="application/zip", headers=headers)
 
 
 @router.get("/handoff-download")
