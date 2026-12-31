@@ -27,12 +27,24 @@ import type { PluginRuntime } from './recall.ts'
 
 type CommandContext = {
   cwd: string
+  sessionManager: { getSessionId(): string }
   hasUI: boolean
   signal?: AbortSignal
   ui: {
     confirm: (title: string, message: string) => Promise<boolean>
     notify: (message: string, level: 'info' | 'error') => void
   }
+}
+
+const CAPTURE_USAGE = '/pc capture <pause|resume|status>'
+
+function captureStatus(runtime: PluginRuntime, sessionId: string): string {
+  const paused = runtime.pausedCaptureSessions.has(sessionId)
+  const state = runtime.config.capturePrompts
+    ? (paused ? 'paused' : 'enabled')
+    : `disabled by POWERCONTEXT_PI_CAPTURE_PROMPTS=false (${paused ? 'paused' : 'not paused'})`
+  return `Pi automatic input capture for this session: ${state}.`
+    + '\nHost history, model requests and independent Gateway capture follow their own settings.'
 }
 
 function format(result: ToolResult | Record<string, unknown>): string {
@@ -61,12 +73,26 @@ export async function handlePcCommand(
 ): Promise<void> {
   const tokens = rawInput.trim().split(/\s+/).filter(Boolean)
   const command = tokens[0]
+  if (command === 'capture') {
+    const action = tokens[1]
+    if (tokens.length !== 2 || !['pause', 'resume', 'status'].includes(action)) {
+      report(context, `Usage: ${CAPTURE_USAGE}`, true)
+      return
+    }
+    const sessionId = context.sessionManager.getSessionId()
+    if (action === 'pause') runtime.pausedCaptureSessions.add(sessionId)
+    if (action === 'resume') runtime.pausedCaptureSessions.delete(sessionId)
+    report(context, captureStatus(runtime, sessionId))
+    return
+  }
   if (!command) {
+    const capture = captureStatus(runtime, context.sessionManager.getSessionId())
     try {
       const scopeId = await runtime.resolveScope(context.cwd)
-      report(context, `scope=${scopeId}\nbaseUrl=${runtime.config.baseUrl}\nUse /pc doctor to check Server readiness.`)
+      report(context, `scope=${scopeId}\nbaseUrl=${runtime.config.baseUrl}\n${capture}\n${CAPTURE_USAGE}`
+        + '\nUse /pc doctor to check Server readiness.')
     } catch {
-      report(context, format(unavailableResult()), true)
+      report(context, format({ ...unavailableResult(), capture }), true)
     }
     return
   }
@@ -113,14 +139,14 @@ export async function handlePcCommand(
   }
   report(
     context,
-    'Unknown /pc subcommand. Try doctor, search, remember, flush, or stats.',
+    `Unknown /pc subcommand. Try doctor, search, remember, flush, stats, or ${CAPTURE_USAGE}.`,
     true,
   )
 }
 
 export function registerCommands(pi: ExtensionAPI, runtime: PluginRuntime): void {
   pi.registerCommand('pc', {
-    description: 'PowerContext status, search, and diagnostics',
+    description: `PowerContext status, search, diagnostics, and ${CAPTURE_USAGE}`,
     handler: async (args, context) => {
       await handlePcCommand(args, runtime, context)
     },

@@ -216,6 +216,45 @@ def pi_stack(tmp_path: Path) -> Iterator[PiStack]:
         yield PiStack(node, workspace, environment, model, wire, outage, server, scope_id, diagnostics)
 
 
+def test_pi_capture_pause_is_local_to_the_current_session(pi_stack: PiStack) -> None:
+    normal = "We normally release on Wednesday"
+    tentative = "What if we moved to Thursday?"
+    confirmed = "Friday is confirmed for the release"
+    host = pi_stack.open()
+
+    def check_status(state: str) -> None:
+        before = len(host.events)
+        host.request("prompt", message="/pc capture status")
+        assert any(
+            event.get("method") == "notify" and f"session: {state}" in event["message"]
+            for event in host.events[before:]
+        )
+
+    try:
+        host.prompt(normal)
+        host.request("prompt", message="/pc capture pause")
+        check_status("paused")
+        host.prompt(tentative)
+        host.request("prompt", message="/pc capture resume")
+        check_status("enabled")
+        host.prompt(confirmed)
+        host.request("prompt", message="/pc capture pause")
+        assert host.request("new_session") == {"cancelled": False}
+        check_status("enabled")
+    finally:
+        host.close()
+
+    assert sorted(pi_stack.sources()) == sorted([normal, confirmed])
+    assert [
+        record["request"]["content"] for record in pi_stack.wire.arrivals if record["path"] == "/v1/sources/content"
+    ] == [normal, confirmed]
+    assert any(
+        record["path"] == "/v1/context/prepare" and record["request"]["query"] == tentative
+        for record in pi_stack.wire.arrivals
+    )
+    assert any(tentative in strings(request["messages"]) for request in pi_stack.model.requests)
+
+
 def test_pi_prompt_is_recalled_in_a_later_pi_session(pi_stack: PiStack) -> None:
     fact = "In the synthetic orchid project, the verification color is teal-728."
     credential = "sk-pie2ecredential0123456789"

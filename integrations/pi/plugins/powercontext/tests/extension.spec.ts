@@ -36,13 +36,17 @@ function bestEffortCase(id: string): { input: Record<string, any>; expected: Rec
 }
 
 type ProviderHeaders = Map<string, Record<string, string>>
+type CommandHandler = (args: string, context: Record<string, unknown>) => Promise<void>
 
 /** Installs the extension; `providers` receives the headers it registers per Pi provider. */
-function installExtension(providers: ProviderHeaders = new Map()): Map<string, Handler> {
+function installExtension(
+  providers: ProviderHeaders = new Map(),
+  commands = new Map<string, CommandHandler>(),
+): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   powercontextPi({
     on: (event: string, handler: Handler) => handlers.set(event, handler),
-    registerCommand: vi.fn(),
+    registerCommand: (name: string, command: { handler: CommandHandler }) => commands.set(name, command.handler),
     registerTool: vi.fn(),
     // Like Pi, a registration's headers replace those of an earlier registration of the same provider.
     registerProvider: (name: string, config: { headers?: Record<string, string> }) => {
@@ -90,6 +94,126 @@ function flushProgress(currentCursor: number, remainingWork = false): Record<str
 afterEach(() => {
   vi.unstubAllEnvs()
   vi.unstubAllGlobals()
+})
+
+function captureFixture() {
+  const sources: Array<{ content: string; metadata: { session_id: string } }> = []
+  const flushed: number[] = []
+  const fetch = scopeAwareFetch(async (url, init) => {
+    if (url.endsWith('/v1/context/prepare')) {
+      return Response.json({ schema: 'powercontext.prepared-context.v1', status: 'ready', content: 'Prior', content_bytes: 5 })
+    }
+    if (url.endsWith('/v1/sources/content')) {
+      sources.push(JSON.parse(String(init?.body)))
+      return Response.json({ position: sources.length })
+    }
+    if (url.endsWith('/v1/memory/flush')) {
+      flushed.push(sources.length)
+      return Response.json(flushProgress(sources.length))
+    }
+    throw new Error(`unexpected request: ${url}`)
+  })
+  vi.stubGlobal('fetch', fetch)
+  const commands = new Map<string, CommandHandler>()
+  const handlers = installExtension(undefined, commands)
+  function session(id: string) {
+    const notify = vi.fn()
+    const context = {
+      cwd: '/workspace/repo',
+      sessionManager: { getSessionId: () => id, getBranch: () => [] },
+      hasUI: true,
+      ui: { notify, confirm: vi.fn() },
+    }
+    return {
+      async capture(action: string) {
+        await commands.get('pc')!(`capture ${action}`, context)
+        return notify.mock.lastCall![0] as string
+      },
+      submit: (prompt: string) => handlers.get('before_agent_start')!({ prompt, systemPrompt: 'Base' }, context),
+      checkpoint: () => handlers.get('session_before_switch')!({}, context),
+      shutdown: () => handlers.get('session_shutdown')!({}, context),
+    }
+  }
+  return { session, sources, flushed, fetch }
+}
+
+describe('Pi session capture controls', () => {
+  it.each(['false', 'true'])('captures only eligible turns with FLUSH_ON_CAPTURE=%s', async (immediate) => {
+    vi.stubEnv('POWERCONTEXT_PI_FLUSH_ON_CAPTURE', immediate)
+    const { session, sources, flushed } = captureFixture()
+    const current = session('release')
+    const normal = 'We normally release on Wednesday'
+    const tentative = 'What if we moved to Thursday?'
+    const confirmed = 'Friday is confirmed for the release'
+
+    await current.submit(normal)
+    await current.capture('pause')
+    expect(await current.capture('status')).toContain('session: paused')
+    await current.checkpoint()
+    expect(flushed).toEqual([1])
+    expect(await current.submit(tentative)).toMatchObject({ systemPrompt: expect.stringContaining('Prior') })
+    await current.capture('resume')
+    expect(await current.capture('status')).toContain('session: enabled')
+    await current.checkpoint()
+    expect(flushed).toEqual([1])
+    await current.submit(confirmed)
+    await current.shutdown()
+    expect(sources.map(source => source.content)).toEqual([normal, confirmed])
+    expect(flushed).toEqual([1, 2])
+  })
+
+  it('uses the state before asynchronous scope resolution, even when it changes mid-turn', async () => {
+    const { session, sources, flushed } = captureFixture()
+    const current = session('in-flight')
+    const started = current.submit('before pause')
+    await current.capture('pause')
+    await started
+    await current.checkpoint()
+    const paused = current.submit('during pause')
+    await current.capture('resume')
+    await paused
+    await current.shutdown()
+    expect(sources.map(source => source.content)).toEqual(['before pause'])
+    expect(flushed).toEqual([1])
+  })
+
+  it('isolates sessions and does not persist pauses across plugin instances', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_PROMPT_RECALL', 'false')
+    const { session, sources, fetch } = captureFixture()
+    const first = session('first')
+    const second = session('second')
+    await first.capture('pause')
+    await first.submit('paused without recall')
+    expect(fetch).not.toHaveBeenCalled()
+    expect(await second.capture('status')).toContain('session: enabled')
+    await second.submit('independent')
+    await first.submit('still paused')
+    expect(sources.map(source => source.metadata.session_id)).toEqual(['second'])
+    const restarted = captureFixture()
+    expect(await restarted.session('first').capture('status')).toContain('session: enabled')
+  })
+
+  it('does not capture control commands forwarded as prompts', async () => {
+    const { session, sources, flushed } = captureFixture()
+    const current = session('commands')
+    for (const action of ['pause', 'resume', 'status']) await current.submit(`/pc capture ${action}`)
+    await current.shutdown()
+    expect(sources).toEqual([])
+    expect(flushed).toEqual([])
+  })
+
+  it('reports both the local pause and the global setting without overriding it', async () => {
+    vi.stubEnv('POWERCONTEXT_PI_CAPTURE_PROMPTS', 'false')
+    const { session, sources, flushed } = captureFixture()
+    const current = session('disabled')
+    expect(await current.capture('pause')).toContain('POWERCONTEXT_PI_CAPTURE_PROMPTS=false (paused)')
+    expect(await current.capture('resume')).toContain('disabled')
+    expect(await current.capture('status')).toContain('POWERCONTEXT_PI_CAPTURE_PROMPTS=false (not paused)')
+    expect(await current.submit('recall only')).toMatchObject({ systemPrompt: expect.stringContaining('Prior') })
+    await current.shutdown()
+    expect(sources).toEqual([])
+    expect(flushed).toEqual([])
+  })
 })
 
 describe('PowerContext Pi extension', () => {
