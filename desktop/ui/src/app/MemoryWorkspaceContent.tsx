@@ -278,6 +278,7 @@ const copy = {
     searchPrompt: "输入关键词搜索当前空间的记忆",
     searching: "正在搜索记忆…",
     reading: "正在读取记忆…",
+    revisionUnavailable: (revision: number) => `版本 ${revision} 不可用。`,
     saving: "正在保存…",
     saveUnknown: "保存结果未知。请关闭对话框，并在恢复区域核对原提交。",
     backToTop: "回到顶部",
@@ -398,12 +399,55 @@ const copy = {
     searchPrompt: "Enter a keyword to search this space",
     searching: "Searching memories…",
     reading: "Reading memory…",
+    revisionUnavailable: (revision: number) =>
+      `Revision ${revision} is unavailable.`,
     saving: "Saving…",
     saveUnknown:
       "The save outcome is unknown. Close this dialog and review the original submission in the recovery section.",
     backToTop: "Back to top",
   },
 } as const;
+
+function MemoryReadError({
+  error,
+  language,
+  revision,
+  onRetry,
+}: {
+  error: unknown;
+  language: Language;
+  revision?: number;
+  onRetry?: () => void;
+}) {
+  const t = copy[language];
+  const code = connectionErrorCode(error);
+  const transient =
+    code === "timeout" ||
+    code === "network" ||
+    code === "server" ||
+    code === "busy" ||
+    code === "authentication_unavailable" ||
+    code === "runtime_not_ready";
+  return (
+    <ErrorFeedback
+      error={error}
+      language={language}
+      title={
+        code === "not_found" && revision !== undefined
+          ? t.revisionUnavailable(revision)
+          : undefined
+      }
+      action={
+        transient &&
+        onRetry && (
+          <Button type="button" size="sm" variant="outline" onClick={onRetry}>
+            {t.retry}
+          </Button>
+        )
+      }
+    />
+  );
+}
 
 function formatDate(value: string, language: Language) {
   return new Intl.DateTimeFormat(language === "zh" ? "zh-CN" : "en-US", {
@@ -1072,6 +1116,7 @@ export function MemoryWorkspaceContent({
   // Search errors belong to their query. This is the feedback for a detail read.
   const [readAccessError, setReadAccessError] = useState<unknown>(null);
   const [searchRetry, setSearchRetry] = useState(0);
+  const [detailRetry, setDetailRetry] = useState(0);
   // Responses started before access was denied cannot restore private results.
   const readAccessVersion = useRef(0);
   const searchVersion = useRef(0);
@@ -1317,6 +1362,11 @@ export function MemoryWorkspaceContent({
     searchTerm,
   ]);
 
+  function retrySearch() {
+    setSearch(undefined);
+    setSearchRetry((attempt) => attempt + 1);
+  }
+
   const onInventoryFailure = useCallback(
     (error: unknown) => {
       if (refreshAfterReadFailure(error, true)) setReadAccessError(error);
@@ -1559,6 +1609,7 @@ export function MemoryWorkspaceContent({
     };
   }, [
     canRead,
+    detailRetry,
     generation,
     refreshAfterReadFailure,
     selectedArtifact,
@@ -2304,7 +2355,11 @@ export function MemoryWorkspaceContent({
             searchTerm &&
             search?.term === searchTerm &&
             search.error ? (
-            <ErrorFeedback error={search.error} language={language} />
+            <MemoryReadError
+              error={search.error}
+              language={language}
+              onRetry={canSearch ? retrySearch : undefined}
+            />
           ) : native &&
             searchTerm &&
             canSearch &&
@@ -2546,9 +2601,11 @@ export function MemoryWorkspaceContent({
                   <section className="memory-detail-section">
                     <h4>{t.memoryContent}</h4>
                     {currentDetail && "error" in currentDetail ? (
-                      <ErrorFeedback
+                      <MemoryReadError
                         error={currentDetail.error}
                         language={language}
+                        revision={selectedRevision}
+                        onRetry={() => setDetailRetry((attempt) => attempt + 1)}
                       />
                     ) : native ? (
                       <PageFeedback compact kind="loading" title={t.reading} />

@@ -570,6 +570,323 @@ test.each([
   },
 );
 
+const releaseHit = {
+  artifact: { family: "atomic-memory", artifact_id: "notes", revision: 3 },
+  text: "Deployment notes",
+  score: 1,
+  matched_by: ["fts"],
+};
+
+function deferredRead<Result>() {
+  let resolve!: (value: Result) => void;
+  const promise = new Promise<Result>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+async function searchRelease(language: "en" | "zh" = "en") {
+  vi.useFakeTimers();
+  const user = userEvent.setup();
+  const { rerender } = render(
+    <TooltipProvider>
+      <MemoryWorkspace state={fullMutationState} language={language} />
+    </TooltipProvider>,
+  );
+  const input = screen.getByRole<HTMLInputElement>("textbox");
+  fireEvent.change(input, { target: { value: " release " } });
+  await act(() => vi.advanceTimersByTimeAsync(250));
+  vi.useRealTimers();
+  return { user, input, rerender };
+}
+
+test("retries the unchanged search once per burst and recovers from a second failure", async () => {
+  const pending = deferredRead<MemorySearchResponse>();
+  vi.mocked(invoke)
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockRejectedValueOnce({ code: "network" })
+    .mockReturnValueOnce(pending.promise);
+  const { user, input } = await searchRelease();
+  expect(input.value).toBe(" release ");
+  expect(screen.getByRole("alert").textContent).toContain("timed out");
+  screen.getByRole("button", { name: "Retry" }).focus();
+  await user.keyboard("{Enter}{Enter}");
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Unable to reach",
+  );
+  await user.dblClick(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+  expect(screen.getByRole("status").textContent).toContain(
+    "Searching memories…",
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+  await act(async () => pending.resolve({ hits: [releaseHit] }));
+  expect(input.value).toBe(" release ");
+  expect(screen.getByRole("button", { name: releaseHit.text })).toBeTruthy();
+  const search = ["search_memory", { generation: 1, query: "release" }];
+  expect(vi.mocked(invoke).mock.calls).toEqual([search, search, search]);
+});
+
+test("retries a search in Chinese and shows an empty result", async () => {
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("timeout")
+    .mockResolvedValueOnce({ hits: [] });
+  const { user } = await searchRelease("zh");
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  expect(await screen.findByText("没有符合当前条件的记忆")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("retries only the selected revision even after a newer one is published", async () => {
+  const original = {
+    artifact: releaseHit.artifact,
+    text: "Original content",
+    kind: "note",
+    source_refs: [],
+  };
+  const revisions = [original];
+  const pending = deferredRead<void>();
+  vi.mocked(invoke).mockResolvedValueOnce({ hits: [releaseHit] });
+  const read = vi
+    .spyOn(desktopApi, "atomicEntry")
+    .mockRejectedValueOnce({ code: "timeout" })
+    .mockImplementation(async (_, artifact) => {
+      await pending.promise;
+      return revisions.find(
+        (entry) => entry.artifact.revision === artifact.revision,
+      )!;
+    });
+  const { user } = await searchRelease("zh");
+  const row = screen.getByRole("button", { name: releaseHit.text });
+  await user.click(row);
+  expect(screen.getByRole("alert").textContent).toContain("请求超时");
+  revisions.push({
+    ...original,
+    artifact: { ...original.artifact, revision: 4 },
+    text: "Later content",
+  });
+  screen.getByRole("button", { name: "重试" }).focus();
+  await user.keyboard("[Space][Space]");
+  expect(screen.getByText("正在读取记忆…")).toBeTruthy();
+  expect(row.getAttribute("data-selected")).toBe("true");
+  await act(async () => pending.resolve());
+  expect(screen.getByText(original.text)).toBeTruthy();
+  expect(screen.queryByText("Later content")).toBeNull();
+  expect(read.mock.calls).toEqual([
+    [1, original.artifact],
+    [1, original.artifact],
+  ]);
+  expect(vi.mocked(invoke).mock.calls.map(([command]) => command)).toEqual([
+    "search_memory",
+  ]);
+});
+
+test("reports a missing revision without falling back to the latest after repeated failures", async () => {
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ hits: [releaseHit] })
+    .mockRejectedValueOnce("timeout")
+    .mockRejectedValueOnce("server")
+    .mockRejectedValueOnce("not_found");
+  const { user } = await searchRelease();
+  await user.click(screen.getByRole("button", { name: releaseHit.text }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(screen.getByRole("alert").textContent).toContain("cannot complete");
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Revision 3 is unavailable",
+  );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  const read = [
+    "atomic_memory_entry",
+    { generation: 1, artifact: releaseHit.artifact },
+  ];
+  expect(vi.mocked(invoke).mock.calls.slice(1)).toEqual([read, read, read]);
+});
+
+test("ignores a delayed search retry after the keyword changes", async () => {
+  const pending = deferredRead<MemorySearchResponse>();
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("timeout")
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ hits: [] });
+  const { user, input } = await searchRelease();
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
+  fireEvent.change(input, { target: { value: "other" } });
+  await screen.findByText("No memories match these conditions");
+  await act(async () => pending.resolve({ hits: [releaseHit] }));
+  expect(screen.getByText("No memories match these conditions")).toBeTruthy();
+  expect(screen.queryByText(releaseHit.text)).toBeNull();
+});
+
+test("ignores a delayed detail retry after selecting a different result", async () => {
+  const other = {
+    ...releaseHit,
+    text: "Another result",
+    artifact: { ...releaseHit.artifact, artifact_id: "other" },
+  };
+  const pending = deferredRead<AtomicMemoryDetail>();
+  const detail = {
+    artifact: other.artifact,
+    kind: "note",
+    text: "Other content",
+    source_refs: [],
+  };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ hits: [releaseHit, other] })
+    .mockRejectedValueOnce("timeout")
+    .mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce(detail);
+  const { user } = await searchRelease();
+  await user.click(screen.getByRole("button", { name: releaseHit.text }));
+  await user.dblClick(screen.getByRole("button", { name: "Retry" }));
+  expect(screen.getByText("Reading memory…")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: other.text }));
+  await act(async () =>
+    pending.resolve({
+      ...detail,
+      artifact: releaseHit.artifact,
+      text: "Stale content",
+    }),
+  );
+  expect(screen.getByText(detail.text)).toBeTruthy();
+  expect(screen.queryByText("Stale content")).toBeNull();
+});
+
+test.each(["space", "connection", "identity"])(
+  "discards pending detail retries when the verified %s changes",
+  async (change) => {
+    const pending = deferredRead<AtomicMemoryDetail>();
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ hits: [releaseHit] })
+      .mockRejectedValueOnce("timeout")
+      .mockReturnValueOnce(pending.promise);
+    const { user, rerender } = await searchRelease();
+    await user.click(screen.getByRole("button", { name: releaseHit.text }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByText("Reading memory…")).toBeTruthy();
+    const active = { ...fullMutationState.active!, generation: 2 };
+    if (change === "space") {
+      active.scope = { ...active.scope!, scope_id: "scope-b" };
+    } else if (change === "connection") {
+      active.connectionId = "connection-b";
+      active.report = { ...active.report, connectionId: active.connectionId };
+    } else {
+      active.report = {
+        ...active.report,
+        anonymousAccess: false,
+        connectionIdentity: {
+          error: null,
+          value: {
+            server_id: "server",
+            authentication: "authenticated",
+            access_mode: "enforced",
+            principal: { type: "user", id: "new-user" },
+          },
+        },
+      };
+    }
+    const state = { ...fullMutationState, generation: 2, active };
+    rerender(
+      <TooltipProvider>
+        <MemoryWorkspace state={state} language="en" />
+      </TooltipProvider>,
+    );
+    await act(async () =>
+      pending.resolve({
+        artifact: releaseHit.artifact,
+        kind: "note",
+        text: "Stale content",
+        source_refs: [],
+      }),
+    );
+    expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+    expect(screen.queryByText(releaseHit.text)).toBeNull();
+    expect(screen.queryByText("Stale content")).toBeNull();
+    expect(screen.queryByRole("complementary")).toBeNull();
+  },
+);
+
+test.each([
+  ["forbidden", "Request permission"],
+  ["unauthorized", "Review credentials"],
+])(
+  "revokes results and recovers through search after a %s detail retry",
+  async (code, hint) => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ hits: [releaseHit] })
+      .mockRejectedValueOnce("timeout")
+      .mockRejectedValueOnce({ code })
+      .mockResolvedValueOnce({ hits: [] });
+    const { user } = await searchRelease();
+    await user.click(screen.getByRole("button", { name: releaseHit.text }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.getByRole("alert").textContent).toContain(hint);
+    expect(screen.queryByText(releaseHit.text)).toBeNull();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(
+      await screen.findByText("No memories match these conditions"),
+    ).toBeTruthy();
+    expect(invoke).toHaveBeenLastCalledWith("search_memory", {
+      generation: 1,
+      query: "release",
+    });
+  },
+);
+
+test("does not offer another search retry when access is denied", async () => {
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("timeout")
+    .mockRejectedValueOnce("forbidden");
+  const { user } = await searchRelease();
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Request permission",
+  );
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+test("keeps search retry local but defers to connection recovery if the session is lost", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(desktopApi, "state")
+    .mockResolvedValueOnce(connectedState)
+    .mockResolvedValueOnce({
+      ...connectedState,
+      active: null,
+      generation: 2,
+      retryGeneration: 1,
+    });
+  vi.mocked(invoke)
+    .mockRejectedValueOnce("timeout")
+    .mockResolvedValueOnce({ hits: [releaseHit] })
+    .mockRejectedValueOnce("network");
+  function Workspace() {
+    const [state, setState] = useState(connectedState);
+    return (
+      <TooltipProvider>
+        <MemoryWorkspace state={state} language="en" onState={setState} />
+      </TooltipProvider>
+    );
+  }
+  render(<Workspace />);
+  fireEvent.change(screen.getByRole("textbox"), {
+    target: { value: "release" },
+  });
+  await user.click(await screen.findByRole("button", { name: "Retry" }));
+  await user.click(
+    await screen.findByRole("button", { name: releaseHit.text }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "Retry read" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(screen.queryByText(releaseHit.text)).toBeNull();
+});
+
 test("waits for fresh results when a cleared keyword is entered again", async () => {
   vi.useFakeTimers();
   let respond!: (result: MemorySearchResponse) => void;
@@ -1128,14 +1445,6 @@ test("filters memories immediately while typing", async () => {
   ).toBeTruthy();
 });
 
-function deferredInventory() {
-  let resolve!: (page: ListAtomicMemoryResponse) => void;
-  const promise = new Promise<ListAtomicMemoryResponse>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 test("browses and pages existing memory without a search, keeping exact detail and keyboard focus", async () => {
   const { active } = connectedState;
   const state: DesktopState = {
@@ -1166,9 +1475,9 @@ test("browses and pages existing memory without a search, keeping exact detail a
     text: "Second page memory",
     state: "active",
   };
-  const firstPage = deferredInventory();
-  const secondPage = deferredInventory();
-  const retiredPage = deferredInventory();
+  const firstPage = deferredRead<ListAtomicMemoryResponse>();
+  const secondPage = deferredRead<ListAtomicMemoryResponse>();
+  const retiredPage = deferredRead<ListAtomicMemoryResponse>();
   vi.spyOn(desktopApi, "listMemories").mockImplementation(
     (_, lifecycle, cursor) =>
       lifecycle === "retired"
@@ -1291,7 +1600,7 @@ test("hides old pages after changing the status filter and clears results when s
       },
     },
   };
-  const firstPage = deferredInventory();
+  const firstPage = deferredRead<ListAtomicMemoryResponse>();
   const privateRow: AtomicMemoryRecord = {
     artifact: { family: "atomic-memory", artifact_id: "first", revision: 1 },
     kind: "note",
