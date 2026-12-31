@@ -117,6 +117,58 @@ the existing configuration. Follow the Server's database maintenance requirement
 for operational rollback; replacing a Gateway binary does not roll back Core's database.
 
 
+## Check for capture feedback before deployment
+
+With the Server CLI installed, check the standalone Gateway's model **base URL** (not the Core URL or a full chat path)
+against the Topic Memory background generation route. The command reads the file without modifying it, starting services,
+opening a database or contacting a model. As with `server run`, process settings override file settings, and within one
+source flat fields such as `POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` override nested `POWERCONTEXT_SERVER_INFERENCE` JSON.
+
+```bash
+powercontext server check-gateway-loop --env-file core.env \
+  --gateway-base-url http://127.0.0.1:8787/v1 --capture on --json
+```
+
+Supply the effective `PC_GATEWAY_SEDIMENT` as `--capture on` or `off` (default: `unknown`). `--route auto` ignores trailing slashes
+but never assumes different URLs bypass the Gateway. Use `--route unknown` for unresolved proxies, even with matching URLs.
+After checking the actual background path, use `--route gateway` for a confirmed alias or `--route direct` for a verified bypass.
+
+Omit `--json` for the same finding, reason and next step in text. Results apply only to this background route:
+
+- `potential_loop` (1): capture is enabled without a turn marker. Confirm whether capture writes back to the same Scope.
+  This does not prove a loop occurred. Check only the background route and its internal marker.
+- `ruled_out` (0): verified bypass, capture off, or a single `X-PowerContext-Turn: internal` in generation headers
+  (ASCII case-insensitive). The Gateway skips capture for such background requests.
+- `input_error` (2): invalid configuration or arguments. On a known Gateway route, a value like `true` causes HTTP 400.
+- `insufficient_information` (3): verify the missing endpoint, proxy routing or capture state.
+
+In a clean shell without Server overrides, these disposable examples compare files after each run. Expect exit codes
+`1, 0, 2, 0, 0, 3` in both formats:
+
+```bash
+demo=$(mktemp -d)
+gateway=http://127.0.0.1:8787/v1
+check() {
+  printf '%s\n' 'POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:demo' \
+    "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=$1" \
+    "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS='$2'" > "$demo/core.env"
+  cp "$demo/core.env" "$demo/before"
+  for format in '' --json; do
+    exit_code=0
+    powercontext server check-gateway-loop --env-file "$demo/core.env" \
+      --gateway-base-url "$gateway" --capture "$3" --route "$4" $format || exit_code=$?
+    cmp "$demo/before" "$demo/core.env" || return 1
+    printf 'exit: %s\n' "$exit_code"
+  done
+}
+check "$gateway/" '{}' on auto
+check "$gateway" '{"X-PowerContext-Turn":"Internal"}' on auto
+check "$gateway" '{"X-PowerContext-Turn":"true"}' on auto
+check "$gateway" '{}' off auto
+check https://provider.example/v1 '{}' on direct
+check https://proxy.example/v1 '{}' on auto
+```
+
 ## Optional Core target binding
 
 The default `PC_GATEWAY_TARGET_BINDING=compatible` preserves configured upstream URLs and the existing two-phase checks. Without a subscription or either Chat URL setting, Chat retains its default `http://127.0.0.1:9000/v1/chat/completions`; an explicitly empty Chat URL disables that route. Omitting the setting has the same behavior. Upgrading Core alone does not change destinations or require a new service role. The startup warning states that actual sends are not bound to Core's configured target. This warning is an operational log, not a per-call evidence marker.

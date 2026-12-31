@@ -100,6 +100,50 @@ pc-gateway
 - **认证边界**：Gateway 默认监听回环地址；监听非回环地址时必须设置 `PC_GATEWAY_API_KEY` 保护两个模型路由。转发 Core API、MCP 与 Dashboard 路由仍需独立的 Core 凭据。详见[网关认证边界](deploy-server.md#网关认证边界)。
 - **连通性检查**：`curl --fail http://127.0.0.1:8787/healthz` 检查 Gateway 监听状态；同机 UDS 部署时，携带认证通过 Gateway 请求 `/v1/server-info` 应返回与 Core 一致的 Server 身份（独立 HTTP 模式不转发 Core 路由）。上游供应商与模型连通性需另行验证。
 
+## 部署前检查捕获反馈循环
+
+安装 Server CLI 后，将独立 Gateway 的模型**基础 URL**（不是 Core URL 或完整的聊天请求路径）与 Topic Memory 后台生成路由进行比较。命令仅读取文件，不修改文件、不启动服务、不连接数据库，也不调用模型。与 `server run` 一样，进程环境变量优先于文件设置；同一来源内，`POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL` 等扁平字段优先于 `POWERCONTEXT_SERVER_INFERENCE` 中的嵌套 JSON。
+
+```bash
+powercontext server check-gateway-loop --env-file core.env \
+  --gateway-base-url http://127.0.0.1:8787/v1 --capture on --json
+```
+
+用 `--capture on` 或 `off` 指定实际生效的 `PC_GATEWAY_SEDIMENT`（默认 `unknown`）。`--route auto` 忽略末尾斜杠，但不会仅凭 URL 不同就断定请求绕过了 Gateway。代理路由不明时，即使 URL 一致也应使用 `--route unknown`。核实后台请求的实际路径后，若别名指向该 Gateway，使用 `--route gateway`；若确认直连并绕过该 Gateway，使用 `--route direct`。
+
+省略 `--json` 即可用文本查看相同的结论、原因和下一步。结果仅适用于这条后台路由：
+
+- `potential_loop`（1）：已启用捕获但缺少回合标记。请确认捕获内容是否写回同一 Scope。这不能证明已发生循环。仅检查后台路由及其内部标记。
+- `ruled_out`（0）：已确认直连、已关闭捕获，或生成请求头中有且仅有一个 `X-PowerContext-Turn: internal`（不区分 ASCII 大小写）。Gateway 会跳过对此类后台请求的捕获。
+- `input_error`（2）：配置或参数无效。已知请求经由 Gateway 时，`true` 等非法标记值会导致 HTTP 400。
+- `insufficient_information`（3）：请核实缺失的端点、代理路由或捕获状态。
+
+在没有 Server 环境变量覆盖的干净终端运行以下临时示例，每次执行后均比较文件。两种输出格式的预期退出码依次为 `1, 0, 2, 0, 0, 3`：
+
+```bash
+demo=$(mktemp -d)
+gateway=http://127.0.0.1:8787/v1
+check() {
+  printf '%s\n' 'POWERCONTEXT_SERVER_INFERENCE_GENERATION_MODEL=openai-chat:demo' \
+    "POWERCONTEXT_SERVER_INFERENCE_GENERATION_BASE_URL=$1" \
+    "POWERCONTEXT_SERVER_INFERENCE_GENERATION_HEADERS='$2'" > "$demo/core.env"
+  cp "$demo/core.env" "$demo/before"
+  for format in '' --json; do
+    exit_code=0
+    powercontext server check-gateway-loop --env-file "$demo/core.env" \
+      --gateway-base-url "$gateway" --capture "$3" --route "$4" $format || exit_code=$?
+    cmp "$demo/before" "$demo/core.env" || return 1
+    printf 'exit: %s\n' "$exit_code"
+  done
+}
+check "$gateway/" '{}' on auto
+check "$gateway" '{"X-PowerContext-Turn":"Internal"}' on auto
+check "$gateway" '{"X-PowerContext-Turn":"true"}' on auto
+check "$gateway" '{}' off auto
+check https://provider.example/v1 '{}' on direct
+check https://proxy.example/v1 '{}' on auto
+```
+
 ## 升级与回退
 
 升级时先停止 Gateway，下载并校验与 Core 匹配的新版本，替换可执行文件后使用原配置重启；Core 的数据库迁移需按 Server 规范单独执行。建议保留旧版二进制以便回退进程；回退 Gateway 二进制不会回退 Core 数据库状态。

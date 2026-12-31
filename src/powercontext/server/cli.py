@@ -21,6 +21,7 @@ import json
 import signal
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AsyncExitStack, ExitStack, contextmanager, nullcontext
+from dataclasses import asdict
 from pathlib import Path
 from sqlite3 import SQLITE_CANTOPEN
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, cast
@@ -69,6 +70,7 @@ from powercontext.server.configuration import (
     server_settings_context,
 )
 from powercontext.server.database_migration import app as database_migration_app
+from powercontext.server.gateway_loop import check_gateway_loop
 from powercontext.server.identity import open_server_identity_repository
 from powercontext.server.inference_notice import write_inference_capability_notice
 from powercontext.server.observability_notice import write_observability_notice
@@ -121,6 +123,27 @@ app.add_typer(database_migration_app, name="db-migrate")
 @app.callback()
 def main() -> None:
     """Manage the PowerContext service process."""
+
+
+@app.command("check-gateway-loop")
+def gateway_loop(
+    env_file: Annotated[Path, typer.Option(help="Core environment file, with server run precedence.")],
+    gateway_base_url: Annotated[str | None, typer.Option(help="Gateway model base URL, including e.g. /v1.")] = None,
+    capture: Annotated[str, typer.Option(help="Gateway PC_GATEWAY_SEDIMENT: on, off or unknown.")] = "unknown",
+    route: Annotated[
+        str, typer.Option(help="auto compares URLs; use gateway or direct only if verified, unknown for proxies.")
+    ] = "auto",
+    json_output: Annotated[bool, typer.Option("--json", help="Print the finding as JSON.")] = False,
+) -> None:
+    """Check the Topic Memory background route for a potential Gateway capture feedback loop offline."""
+
+    result = check_gateway_loop(env_file, gateway_base_url, capture, route)
+    if json_output:
+        typer.echo(json.dumps(asdict(result)))
+    else:
+        typer.echo(f"Finding: {result.finding}\nReason: {result.reason}\nNext step: {result.next_step}")
+    codes = {"ruled_out": 0, "potential_loop": 1, "input_error": 2, "insufficient_information": 3}
+    raise typer.Exit(code=codes[result.finding])
 
 
 @app.command("processing-migrate")
