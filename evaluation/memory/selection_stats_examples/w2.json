@@ -1,0 +1,44 @@
+{
+  "scope": "S1",
+  "aliases": "demo",
+  "window": "W2",
+  "requests": 3,
+  "memories": [
+    {
+      "id": "A",
+      "selections": 3,
+      "hits": 3,
+      "bytes": 180,
+      "cuts": 1,
+      "revisions": [
+        {
+          "revision": 1,
+          "selections": 2,
+          "bytes": 90,
+          "cuts": 0
+        },
+        {
+          "revision": 2,
+          "selections": 1,
+          "bytes": 90,
+          "cuts": 1
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "selections": 1,
+      "hits": 1,
+      "bytes": 120,
+      "cuts": 0,
+      "revisions": [
+        {
+          "revision": 1,
+          "selections": 1,
+          "bytes": 120,
+          "cuts": 0
+        }
+      ]
+    }
+  ]
+}

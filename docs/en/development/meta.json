@@ -10,6 +10,7 @@
     "managed-resource-production",
     "core-protocol",
     "memory-layer",
+    "memory-selection-stats",
     "plugin-contract",
     "capture-coverage",
     "pydantic-ai-inference",
