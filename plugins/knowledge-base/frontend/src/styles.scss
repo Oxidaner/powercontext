@@ -54,6 +54,44 @@ body {
   font-weight: var(--ob-font-h1-weight);
   line-height: var(--ob-font-h1-line-height);
 }
+.comparison-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(220px, 1fr));
+  gap: var(--ob-space-400);
+  overflow-x: auto;
+  padding: var(--ob-space-100);
+}
+.comparison-hit {
+  display: grid;
+  gap: var(--ob-space-200);
+  padding: var(--ob-space-300);
+  background: var(--ob-color-bg-default);
+  border: 1px solid var(--ob-color-divider);
+  border-radius: var(--ob-radius-sm);
+  color: var(--ob-color-text-description);
+  text-align: left;
+  font: inherit;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--ob-color-text-link);
+  }
+  strong,
+  .comparison-snippet {
+    color: var(--ob-color-text-default);
+  }
+  .comparison-snippet {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 4;
+    overflow: hidden;
+  }
+  .comparison-ranks {
+    color: var(--ob-color-text-link);
+  }
+}
 .reader-grid {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);

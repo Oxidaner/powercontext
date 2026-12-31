@@ -17,9 +17,75 @@ import { useState } from "react";
 import { Alert, Button, Card, Empty, Flex, Input, Select, Typography } from "@oceanbase/design";
 import { SearchOutlined } from "@oceanbase/icons";
 import { useDocumentChanges, useRetrieve } from "../hooks";
-import type { KB, Location } from "../types";
-import { SearchHit } from "../components/SearchHit";
+import { ApiError } from "../services";
+import type { Hit, KB, Location } from "../types";
+import { hitLocation, SearchHit } from "../components/SearchHit";
 import { Failure } from "../components/Feedback";
+
+const comparisonLimit = 5;
+const hitKey = (hit: Hit) => JSON.stringify(hitLocation(hit));
+type Column = { mode: string; label: string; search: ReturnType<typeof useRetrieve> };
+
+function Comparison({
+  columns,
+  libraries,
+  onOpen,
+}: {
+  columns: Column[];
+  libraries: KB[];
+  onOpen(location: Location): void;
+}) {
+  if (columns.some(({ search }) => search.error instanceof ApiError && [401, 403].includes(search.error.status))) {
+    return <Alert type="warning" showIcon message="无权访问所选知识库，已清除对比结果。" />;
+  }
+  const complete = columns.every(({ search }) => search.isSuccess);
+  const ranks = new Map<string, string[]>();
+  const results = columns.map(({ search, ...column }) => {
+    const hits = search.data?.hits.slice(0, comparisonLimit) ?? [];
+    hits.forEach((hit, index) => {
+      const key = hitKey(hit);
+      ranks.set(key, [...(ranks.get(key) ?? []), `${column.label} #${index + 1}`]);
+    });
+    return { ...column, search, hits };
+  });
+  return (
+    <div className="comparison-grid">
+      {results.map(({ mode, label, search, hits }) => (
+        <section key={mode} aria-label={label + "检索"} aria-busy={search.isPending}>
+          <Flex vertical gap="small">
+            <Typography.Text strong>{label}检索</Typography.Text>
+            {search.isPending && <Typography.Text type="secondary">检索中…</Typography.Text>}
+            {search.isError && (
+              <>
+                <Failure error={search.error} />
+                <Button onClick={() => search.mutate(search.variables)}>重试{label}检索</Button>
+              </>
+            )}
+            {search.isSuccess && !hits.length && <Typography.Text type="secondary">没有匹配结果</Typography.Text>}
+            {hits.map((hit, index) => {
+              const key = hitKey(hit);
+              const matches = ranks.get(key)!;
+              const name = hit.relative_path?.split("/").at(-1) || hit.document.artifact_id;
+              return (
+                <button key={key} className="comparison-hit" type="button" onClick={() => onOpen(hitLocation(hit))}>
+                  <strong className="document-title" title={hit.relative_path ?? name}>#{index + 1} · {name}</strong>
+                  <span>
+                    {libraries.find((library) => library.scope_id === hit.scope_id)?.value.title} · v{hit.document.revision}
+                  </span>
+                  <span className="comparison-snippet">{hit.text}</span>
+                  {matches.length > 1 ? (
+                    <span className="comparison-ranks">{matches.join(" · ")}</span>
+                  ) : complete && <span className="comparison-ranks">仅{label}检索</span>}
+                </button>
+              );
+            })}
+          </Flex>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 export function Retrieval({
   space,
   libraries,
@@ -34,15 +100,33 @@ export function Retrieval({
   const [scopes, setScopes] = useState<string[]>(initialScope ? [initialScope] : libraries.map((k) => k.scope_id));
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("hybrid");
-  const [submitted, setSubmitted] = useState("");
-  const [generation, setGeneration] = useState(0);
+  const [submitted, setSubmitted] = useState<{ signature: string; compare: boolean }>();
   const mutation = useRetrieve();
+  const columns = [
+    { mode: "fts", label: "全文", search: useRetrieve(comparisonLimit) },
+    { mode: "vector", label: "向量", search: useRetrieve(comparisonLimit) },
+    { mode: "hybrid", label: "混合", search: useRetrieve(comparisonLimit) },
+  ];
   const changes = useDocumentChanges(scopes);
-  const signature = JSON.stringify({ space, scopes, query, mode, generation, changes });
-  const hits = submitted === signature ? mutation.data?.hits : undefined;
+  const signature = JSON.stringify({ space, scopes, query, mode, changes });
+  const current = submitted?.signature === signature;
+  const hits = current && !submitted.compare ? mutation.data?.hits : undefined;
+  const valid = !!query.trim() && scopes.length > 0 && scopes.length <= 20;
   const invalidate = () => {
-    setGeneration((value) => value + 1);
+    setSubmitted((previous) => previous && { ...previous, signature: "" });
     mutation.reset();
+    columns.forEach(({ search }) => search.reset());
+  };
+  const submit = (compare: boolean) => {
+    if (!valid) return;
+    setSubmitted({ signature, compare });
+    if (compare) {
+      mutation.reset();
+      columns.forEach((column) => column.search.mutate({ space, scopes, query, mode: column.mode }));
+    } else {
+      columns.forEach(({ search }) => search.reset());
+      mutation.mutate({ space, scopes, query, mode });
+    }
   };
   return (
     <Flex vertical gap="middle">
@@ -62,8 +146,9 @@ export function Retrieval({
             placeholder="选择知识库"
             options={libraries.map((k) => ({ value: k.scope_id, label: k.value.title }))}
           />
-          <Flex gap="small">
+          <Flex gap="small" wrap>
             <Input
+              style={{ flex: "1 1 220px" }}
               aria-label="检索问题"
               placeholder="例如：重启数据库前需要检查什么？"
               maxLength={2000}
@@ -73,10 +158,7 @@ export function Retrieval({
                 invalidate();
               }}
               onPressEnter={() => {
-                if (query.trim() && scopes.length && scopes.length <= 20 && !mutation.isPending) {
-                  setSubmitted(signature);
-                  mutation.mutate({ space, scopes, query, mode });
-                }
+                if (!mutation.isPending) submit(false);
               }}
             />
             <Select
@@ -97,26 +179,28 @@ export function Retrieval({
               type="primary"
               icon={<SearchOutlined aria-hidden />}
               loading={mutation.isPending}
-              disabled={!query.trim() || !scopes.length || scopes.length > 20}
-              onClick={() => {
-                setSubmitted(signature);
-                mutation.mutate({ space, scopes, query, mode });
-              }}
+              disabled={!valid}
+              onClick={() => submit(false)}
             >
               检索
             </Button>
+            <Button disabled={!valid} onClick={() => submit(true)}>对比检索</Button>
           </Flex>
-          <Typography.Text type="secondary">最多选择 20 个知识库；未选择时不会搜索其他知识库。</Typography.Text>
+          <Typography.Text type="secondary">
+            请选择 1–20 个知识库。对比检索展示三种方式各自的前 5 个分块，点击结果可定位原文。
+          </Typography.Text>
         </Flex>
       </Card>
-      <Failure error={submitted === signature ? mutation.error : null} />
-      {submitted && submitted !== signature && (
+      {current && (submitted.compare ? (
+        <Comparison columns={columns} libraries={libraries} onOpen={onOpen} />
+      ) : <Failure error={mutation.error} />)}
+      {submitted && !current && (
         <Alert type="info" showIcon message="内容或检索条件已变化，请重新检索。" />
       )}
       {hits && <Typography.Text type="secondary">找到 {hits.length} 个相关分块</Typography.Text>}
       {hits?.map((hit) => (
         <SearchHit
-          key={`${hit.scope_id}:${hit.document.artifact_id}:${hit.document.revision}:${hit.chunk_id}`}
+          key={hitKey(hit)}
           hit={hit}
           library={libraries.find((k) => k.scope_id === hit.scope_id)?.value.title}
           onOpen={onOpen}
