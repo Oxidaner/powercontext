@@ -8,6 +8,27 @@ are immutable; the current lifecycle is stored separately. Explicit creation and
 With Embedding configured, publication also prepares the current search vector. Existing collection databases require
 [offline migration](../operate/atomic-memory-migration.md) first.
 
+## Track an imported batch
+
+In the Dashboard, select the Scope and open **Memories → Artifact processing overview**. After importing the
+conversations, choose **Refresh status**, then **Track up to here**. The panel fixes the target at the input head
+(`source_head`) shown when you start. Use **Refresh status** to check the cursor (`source_cursor`) manually.
+These positions measure input consumption, not the number of memories created.
+
+| Cursor / latest input | Fixed target | What the panel shows |
+| --- | --- | --- |
+| 40 / 60 | 60 | Tracking starts. |
+| 50 / 70 | 60 | Newer inputs have arrived. |
+| 60 / 70 | 60 | The original batch is complete, even with newer inputs pending. |
+| 60 / 70 | 70 | **Reset** uses the latest valid input position. |
+
+If a refresh fails or progress is missing or inconsistent, the panel marks the last known result. Refresh again
+to resume checking the same target. A cursor at or beyond the target means completion, even when you start.
+A pause alone does not indicate a block. Check the execution and failure details for retry information.
+
+**Cancel** stops tracking without stopping processing. The target belongs to this page in this tab only.
+Switching Scopes, leaving or reloading the page, or losing access clears it.
+
 ## Create, read and replace
 
 In these HTTP examples, `S` is an existing Scope ID and `M` is the Artifact ID returned by creation. Send
