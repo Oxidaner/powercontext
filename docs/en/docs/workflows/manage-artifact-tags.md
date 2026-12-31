@@ -19,7 +19,32 @@ editing requires current `scope.admin` permission, even if an Artifact owner bin
 Profile, Experience, Skill, Handoff, and individual Memory entries use their target's `artifact.read` / `artifact.write`
 permissions. Insufficient permission returns **403**, and revoking a share also revokes tag access.
 
-Manage tags through the Python Client below or the public API. The Dashboard reads saved content and does not provide tag editing or query pages.
+Use the Python Client or public API for general tag management and queries. The Dashboard can change the
+`bootstrap-context` tag on Atomic Memories.
+
+## Select memories for session startup
+
+In the Dashboard, choose a Scope and open **Memories**. Review the current active revision, then expand
+**Session startup → Add to startup**. Check the Scope and choose **Confirm addition** or **Cancel**.
+Use **Remove from startup → Confirm removal** to undo the selection. Neither change affects ordinary tags
+or creates a content revision. The selection follows later revisions of the same memory. Never select secrets
+or sensitive content, and remember that other Scopes can reference this Scope directly.
+
+Selection makes the memory a candidate, not a guarantee of injection. The host must opt in separately.
+Permissions, the six-memory limit and the byte budget still apply. Viewers can check the status but cannot
+change it. A failed read means the status is unknown. If another window edits the tags before you confirm,
+the Dashboard preserves those changes. Choose **Reload** and review the selection again.
+
+To verify, use an isolated Scope with full permissions and a memory “Run tests with `make test`” tagged
+`Build`. Send `POST /v1/context/bootstrap` before adding, after adding and after removing the selection.
+Use this body with the actual Scope ID and a fresh `event_id` each time:
+
+```json
+{"scope_id":"your-scope-id","enabled":true,"lifecycle":"startup","integration":"demo","event_id":"before","max_bytes":4096}
+```
+
+Only the middle response should include the memory’s exact reference in `items[].artifact`.
+To try a conflict, open the same detail in two windows, confirm the addition in one and then confirm in the other.
 
 ## Use the Python Client
 

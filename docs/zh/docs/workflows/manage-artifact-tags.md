@@ -7,7 +7,7 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 
 本指南面向需要按业务维度归类和筛选制品的开发者，说明如何通过 Python Client 与 HTTP API 为 Scope 内的 Artifact 读写标签、执行精确过滤，以及理解标签的权限与存储规则。
 
-标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。标签通过 Python Client 或 HTTP API 管理（Dashboard 仅用于只读浏览）。
+标签绑定在制品的逻辑 ID 上，读写标签不会产生新正文 Revision，也不改动 lineage 或检索向量。通过 Python Client 或 HTTP API 管理和查询一般标签。Dashboard 可更改原子记忆的 `bootstrap-context` 标签。
 
 ### 支持的 Family 与权限映射
 
@@ -22,6 +22,20 @@ description: 为 Scope 内的逻辑制品添加标签，通过精确标签过滤
 | `topic-memory` | `scope.read` | `scope.admin` |
 | `prompt` | Prompt 读权限 | 当前 `scope.admin`（撤销后不可凭保留所有权修改） |
 | 跨对象标签查询 | `scope.read` | — |
+
+## 为会话启动选择记忆
+
+在 Dashboard 选择 Scope，打开**记忆**。审阅当前有效版本，展开**会话启动上下文 → 加入启动上下文**，核对 Scope 后选择**确认加入**或**取消**。如需撤销选择，请点击**从启动上下文移除 → 确认移除**。这两种更改都不会影响普通标签或创建正文版本。选择结果会沿用到同一条记忆的后续版本。请勿选入密钥或敏感内容，并注意其他 Scope 可以直接引用此 Scope。
+
+选中的记忆仅作为候选，不保证注入。宿主需单独启用启动上下文，权限、最多六条记忆和字节预算的限制仍然适用。只读用户可查看状态，但不能修改。读取失败表示状态未知。如果确认前其他窗口已编辑标签，Dashboard 会保留那些更改。请点击**重新加载**，再次核对选择状态。
+
+要验证效果，请在拥有完整权限的独立 Scope 中，为记忆“Run tests with `make test`”添加 `Build` 标签。在加入启动上下文前、加入后、移除后分别请求 `POST /v1/context/bootstrap`。使用以下请求体，填写实际 Scope ID，每次使用新的 `event_id`：
+
+```json
+{"scope_id":"your-scope-id","enabled":true,"lifecycle":"startup","integration":"demo","event_id":"before","max_bytes":4096}
+```
+
+只有第二次响应的 `items[].artifact` 应包含这条记忆的精确引用。要验证冲突处理，请在两个窗口打开同一条记忆的详情，在其中一个窗口确认加入，再在另一个窗口确认。
 
 ## 使用 Python Client
 

@@ -55,6 +55,7 @@ from powercontext.server.dashboard.prompts_editor import (
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
 from powercontext.server.dashboard.session import login_response, same_origin
+from powercontext.server.dashboard.startup import load_startup_selection, update_startup_selection
 
 ROOT = Path(__file__).parent
 LABELS = CATALOGS["zh"]
@@ -367,6 +368,7 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
+        "startup_error": request.query_params.get("startup_error"),
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -612,6 +614,28 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+@router.post("/notes/startup")
+async def change_startup_selection(
+    request: Request,
+    scope: str = Query(min_length=1, max_length=256),
+    artifact: str = Query(min_length=1, max_length=128),
+    revision: int = Query(ge=1),
+) -> Response:
+    if not same_origin(request):
+        return HTMLResponse(status_code=403)
+    form = await request.form()
+    action, etag = form.get("action"), form.get("etag")
+    if action not in ("add", "remove") or not isinstance(etag, str) or not etag:
+        return HTMLResponse(status_code=422)
+    api = DashboardAPI(request)
+    try:
+        error = await update_startup_selection(api, scope, artifact, revision, etag, add=action == "add")
+    finally:
+        await api.client.aclose()
+    ctx = initial_context(request, "notes")
+    return RedirectResponse(ctx["link"](artifact=artifact, revision=revision, startup_error=error), status_code=303)
 
 
 @router.post("/rollback")
@@ -1016,6 +1040,8 @@ async def screen(request: Request, page: str) -> HTMLResponse:  # noqa: C901 -- 
                 await load_content(api, request, ctx)
             if ctx["errors"] and not ctx["scope_descriptor"] and not ctx["record_only"]:
                 raise next(iter(ctx["errors"].values()))
+        if page == "notes":
+            await load_startup_selection(api, ctx)
         if page in {"context-diagnostics", "context-diagnostic-detail"} and ctx["scope_descriptor"]:
             from powercontext.server.dashboard.context_diagnostics import load_detail, load_history
 

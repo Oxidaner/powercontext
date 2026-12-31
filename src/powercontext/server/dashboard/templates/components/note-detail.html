@@ -19,6 +19,34 @@ limitations under the License.
 <article class="document-view note-detail-grid">
   <div class="document-meta mb-3"><span>{{ t.get(item.kind,item.kind) }}</span><span class="badge {{ 'bg-blue-lt' if item.is_current else 'bg-secondary-lt' }}">{{ t.revision }} {{ item.revision }} · {{ t.current_revision if item.is_current else t.historical_revision }}</span></div>
   <section aria-label="{{ t.note_body }}" class="result-lead"><h2 class="visually-hidden">{{ t.note_body }}</h2><p class="note-text note-body">{{ item.text }}</p></section>
+  {% if item.is_current and item.state == 'active' %}
+  <section class="mb-4 border rounded p-3" aria-label="{{ t.startup_title }}">
+    <div class="d-flex flex-wrap gap-2 align-items-center mb-2">
+      <h2 class="h4 mb-0">{{ t.startup_title }}</h2>
+      {% if startup_selected is defined %}
+      <span class="badge {{ 'bg-blue-lt' if startup_selected else 'bg-secondary-lt' }}">{{ t.startup_selected if startup_selected else t.startup_unselected }}</span>
+      {% endif %}
+    </div>
+    <p class="small text-secondary mb-2">{{ t.startup_limits }}</p>
+    {% if startup_error in ['read', 'conflict', 'write', 'forbidden', 'stale'] %}
+    <p class="alert alert-warning mb-0 d-block" role="alert">{{ t['startup_error_' ~ startup_error] }} <a class="alert-link" href="{{ link(artifact=item.artifact_id, revision=item.revision) }}">{{ t.startup_reload }}</a></p>
+    {% elif history and history.loaded and history.can_replace and history.head == item.revision %}
+    <details>
+      <summary class="text-primary">{{ t.startup_remove if startup_selected else t.startup_add }}</summary>
+      <p class="mt-2 mb-2">{{ t.startup_scope }} <strong>{{ scope_descriptor.title if scope_descriptor else scope }}</strong> · <code>{{ scope }}</code></p>
+      <p>{{ t.startup_revisions }}</p>
+      <form method="post" action="{{ link('notes/startup', artifact=item.artifact_id, revision=item.revision, lang=language, q=search_query, mode=search_mode) }}" hx-boost="false" onsubmit="this.querySelector('button[type=submit]').disabled=true">
+        <input type="hidden" name="etag" value="{{ startup_etag }}">
+        <input type="hidden" name="action" value="{{ 'remove' if startup_selected else 'add' }}">
+        <button type="submit" class="btn btn-primary btn-sm">{{ t.startup_confirm_remove if startup_selected else t.startup_confirm_add }}</button>
+        <button type="button" class="btn btn-sm" onclick="const panel=this.closest('details'); panel.open=false; panel.querySelector('summary').focus()">{{ t.startup_cancel }}</button>
+      </form>
+    </details>
+    {% else %}
+    <p class="small text-secondary mb-0">{{ t.startup_read_only }}</p>
+    {% endif %}
+  </section>
+  {% elif startup_error == 'stale' %}<p role="alert">{{ t.startup_error_stale }}</p>{% endif %}
   <section aria-label="{{ t.note_version_record }}" class="mb-4">
     <h2 class="visually-hidden">{{ t.note_version_record }}</h2>
     {% include 'components/memory-metadata.html' %}
