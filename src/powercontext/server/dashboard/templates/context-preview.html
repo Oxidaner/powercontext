@@ -1,0 +1,204 @@
+<!--
+Copyright (c) 2026 OceanBase.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+-->
+{% from 'components/page-heading.html' import page_heading %}
+{{ page_heading(t['context-preview'], t.preview_intro) }}
+<section class="row g-3">
+  <style>
+    me pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 26rem; color: inherit; background: var(--tblr-bg-surface-secondary); }
+    me td { white-space: normal; overflow-wrap: anywhere; }
+  </style>
+  <div class="col-12 col-xl-5">
+    <form class="card card-body" method="post" action="/dashboard/context-preview" hx-boost="false" autocomplete="off" novalidate>
+      <label class="form-label" for="preview-question">{{ t.preview_question }}</label>
+      <textarea class="form-control" id="preview-question" name="query" rows="3" required
+                placeholder="{{ t.preview_example }}" aria-describedby="question-error"></textarea>
+      <div id="question-error" class="text-danger small" role="alert" hidden>{{ t.preview_invalid_question }}</div>
+      <fieldset class="mt-3" aria-describedby="family-error">
+        <legend class="form-label">{{ t.preview_families }}</legend>
+        <div class="row row-cols-1 row-cols-sm-2 g-2">
+          {% for family, label in [('memory', t.preview_memory), ('experience', t.experience), ('profile', t.profile), ('topic-memory', t.topic_memory)] %}
+          <div class="col"><label class="form-check mb-0">
+            <input class="form-check-input" type="checkbox" name="family" value="{{ family }}" {% if loop.first %}checked{% endif %}>
+            <span class="form-check-label">{{ label }}</span>
+          </label></div>
+          {% endfor %}
+        </div>
+        <div class="form-hint mt-2">{{ t.preview_limits }}</div>
+        <div id="family-error" class="text-danger small" role="alert" hidden>{{ t.preview_invalid_family }}</div>
+      </fieldset>
+      <label class="form-label mt-3" for="preview-budget">{{ t.context_budget }} (512–32,768)</label>
+      <input class="form-control" id="preview-budget" name="max_bytes" type="number" min="512" max="32768" step="1"
+             required value="4096" aria-describedby="budget-error">
+      <div id="budget-error" class="text-danger small" role="alert" hidden>{{ t.preview_invalid_budget }}</div>
+      <p class="text-secondary small mt-3">{{ t.preview_notice }}</p>
+      <button type="submit" class="btn btn-primary" disabled>{{ t.preview_submit }}</button>
+    </form>
+  </div>
+  <div class="col-12 col-xl-7">
+    <section class="card">
+      <div class="card-header flex-wrap gap-2">
+        <h2 class="card-title">{{ t.preview_text }}</h2>
+        <span class="text-secondary small" aria-live="polite" data-size></span>
+        <button type="button" class="btn btn-sm ms-auto" data-copy disabled>{{ t.preview_copy }}</button>
+      </div>
+      <div class="card-body">
+        <div role="status" data-status>{{ t.preview_idle }}</div>
+        <pre class="mb-0" tabindex="0" hidden></pre>
+      </div>
+    </section>
+    <div class="card mt-3" data-receipt hidden>
+      <h3 class="card-header card-title mb-0">{{ t.context_references }}</h3>
+      <div class="table-responsive">
+        <table class="table mb-0">
+          <thead><tr><th>{{ t.auto_family }}</th><th>{{ t.scope_label }}</th><th>{{ t.context_revision }}</th><th>{{ t.context_outcome }}</th></tr></thead>
+          <tbody data-selected></tbody>
+        </table>
+      </div>
+      <h3 class="card-header card-title mb-0">{{ t.context_omitted }}</h3>
+      <div class="table-responsive">
+        <table class="table mb-0">
+          <thead><tr><th>{{ t.auto_family }}</th><th>{{ t.context_reason }}</th><th>{{ t.preview_count }}</th></tr></thead>
+          <tbody data-omitted></tbody>
+        </table>
+      </div>
+    </div>
+    <p class="mt-3 text-secondary" data-no-receipt hidden>{{ t.preview_no_receipt }}</p>
+  </div>
+  <script>
+    me().run(root => {
+      const form = root.querySelector('form');
+      const submit = form.querySelector('button');
+      const status = root.querySelector('[data-status]');
+      const size = root.querySelector('[data-size]');
+      const text = root.querySelector('pre');
+      const copy = root.querySelector('[data-copy]');
+      const receipt = root.querySelector('[data-receipt]');
+      const missing = root.querySelector('[data-no-receipt]');
+      const selected = root.querySelector('[data-selected]');
+      const omitted = root.querySelector('[data-omitted]');
+      const scope = {{ scope|tojson }};
+      const picker = root.closest('#workspace').querySelector('#scope');
+      const idle = status.textContent;
+      const reasons = {
+        {% for key, value in t.items() if key.startswith('context_omit_') %}
+        {{ key.removeprefix('context_omit_')|tojson }}: {{ value|tojson }},
+        {% endfor %}
+      };
+      let current;
+
+      function clear() {
+        current = null;
+        submit.disabled = picker.value !== scope;
+        status.classList.remove('text-danger');
+        status.textContent = idle;
+        size.textContent = text.textContent = '';
+        text.hidden = receipt.hidden = missing.hidden = copy.disabled = true;
+        selected.replaceChildren();
+        omitted.replaceChildren();
+        for (const error of form.querySelectorAll('[role=alert]')) error.hidden = true;
+      }
+
+      function rows(body, values, empty) {
+        for (const cells of values) {
+          const row = body.insertRow();
+          for (const value of cells) row.insertCell().textContent = value;
+        }
+        if (!values.length) {
+          const cell = body.insertRow().insertCell();
+          cell.colSpan = body.closest('table').tHead.rows[0].cells.length;
+          cell.textContent = empty;
+        }
+      }
+
+      function render(result, budget) {
+        const empty = result.status === 'empty' && result.content === null;
+        if (!empty && (result.status !== 'ready' || typeof result.content !== 'string')) throw new Error();
+        const content = result.content ?? '';
+        size.textContent = new TextEncoder().encode(content).length + ' / ' + budget + ' B (UTF-8)';
+        text.textContent = content;
+        text.hidden = copy.disabled = empty;
+        status.textContent = empty ? {{ t.context_empty|tojson }} : '';
+        if (!result.receipt) {
+          missing.hidden = false;
+          return;
+        }
+        const groups = result.receipt.omitted;
+        if (empty && groups.length && groups.every(group => group.reason === 'not_retrieved')) {
+          status.textContent = {{ t.preview_empty|tojson }};
+        }
+        rows(selected, result.receipt.selected.map(item => {
+          const {scope_id, artifact} = item.artifact_address;
+          return [artifact.family, scope_id, artifact.artifact_id + ' @' + artifact.revision,
+                  item.truncated ? {{ t.context_truncated|tojson }} : {{ t.context_full|tojson }}];
+        }), {{ t.context_no_selected|tojson }});
+        rows(omitted, groups.map(group => [group.family, reasons[group.reason] ?? group.reason, group.count]),
+             {{ t.context_no_omissions|tojson }});
+        receipt.hidden = false;
+      }
+
+      form.addEventListener('input', clear);
+      picker.addEventListener('change', () => {
+        form.reset();
+        clear();
+      });
+      picker.closest('form').addEventListener('htmx:afterRequest', () => {
+        submit.disabled = picker.value !== scope;
+      });
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (submit.disabled || picker.value !== scope) return;
+        clear();
+        const query = form.elements.query.value;
+        const families = new FormData(form).getAll('family');
+        const budget = form.elements.max_bytes;
+        form.querySelector('#question-error').hidden = !!query.trim() && Array.from(query).length <= 8192;
+        form.querySelector('#family-error').hidden = families.length > 0;
+        form.querySelector('#budget-error').hidden = budget.validity.valid;
+        if (form.querySelector('[role=alert]:not([hidden])')) return;
+
+        const request = {scope_id: scope, query, families, max_bytes: budget.valueAsNumber};
+        current = request;
+        submit.disabled = true;
+        status.textContent = {{ t.preview_pending|tojson }};
+        try {
+          const response = await fetch(form.action, {
+            method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)
+          });
+          if (!response.ok) throw response;
+          const result = await response.json();
+          if (current === request) render(result, request.max_bytes);
+        } catch (error) {
+          if (current !== request) return;
+          clear();
+          status.classList.add('text-danger');
+          status.textContent = [401, 403].includes(error.status) ? {{ t.preview_denied|tojson }} : {{ t.preview_failed|tojson }};
+        } finally {
+          if (current === request) submit.disabled = false;
+        }
+      });
+      copy.addEventListener('click', async () => {
+        const request = current;
+        try {
+          await navigator.clipboard.writeText(text.textContent);
+          if (current === request) status.textContent = {{ t.preview_copied|tojson }};
+        } catch {
+          if (current === request) status.textContent = {{ t.preview_copy_failed|tojson }};
+        }
+      });
+      clear();
+    });
+  </script>
+</section>

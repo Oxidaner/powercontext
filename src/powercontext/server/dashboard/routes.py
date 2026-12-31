@@ -19,14 +19,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
-from pydantic import ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
@@ -79,6 +79,7 @@ PAGES = {
     "processing",
     "runtime",
     "observability",
+    "context-preview",
     "context-diagnostics",
     "context-diagnostic-detail",
     "entry",
@@ -612,6 +613,42 @@ async def download_handoff(request: Request) -> Response:
     finally:
         await api.client.aclose()
     return render(request, ctx)
+
+
+class ContextPreview(BaseModel, extra="forbid", strict=True):
+    scope_id: str = Field(max_length=256, pattern=r"\S")
+    query: str = Field(max_length=8192, pattern=r"\S")
+    max_bytes: int = Field(ge=512, le=32768)
+    families: list[Literal["memory", "experience", "profile", "topic-memory"]] = Field(min_length=1, max_length=4)
+
+
+@router.post("/context-preview")
+async def preview_context(request: Request, preview: ContextPreview) -> Response:
+    headers = {"Cache-Control": "no-store"}
+    if not same_origin(request):
+        return Response(status_code=403, headers=headers)
+    sections = [
+        {"family": family, "limit": 2 if family == "memory" else 1}
+        for family in ("memory", "experience", "profile", "topic-memory")
+        if family in preview.families
+    ]
+    api = DashboardAPI(request)
+    try:
+        prepared = await api.read(
+            "/v1/context/prepare",
+            {
+                "scope_id": preview.scope_id,
+                "query": preview.query,
+                "max_bytes": preview.max_bytes,
+                "include_receipt": True,
+                "assembly": {"format": "markdown", "sections": sections},
+            },
+        )
+    except ReadError as error:
+        return Response(status_code=error.status, headers=headers)
+    finally:
+        await api.client.aclose()
+    return JSONResponse(prepared, headers=headers)
 
 
 @router.post("/rollback")
