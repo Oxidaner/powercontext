@@ -14,7 +14,14 @@
  * limitations under the License.
  */
 
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
 import {
   Dialog,
   DialogBody,
@@ -254,7 +261,8 @@ export function TopBar({
                 </DropdownMenuTrigger>
                 <DropdownMenuContent
                   align="start"
-                  className="context-menu min-w-[260px] max-w-[360px]"
+                  collisionPadding={16}
+                  className="context-menu flex w-[min(360px,calc(100vw-32px))] flex-col overflow-hidden"
                   onCloseAutoFocus={(event) => {
                     if (openingScopeDialog.current) {
                       event.preventDefault();
@@ -263,7 +271,7 @@ export function TopBar({
                   }}
                 >
                   <ScopeMenu
-                    key={active.generation}
+                    key={`${active.connectionId}:${active.generation}:${canListSpaces}`}
                     active={active.scope}
                     generation={active.generation}
                     list={canListSpaces && open === "scope"}
@@ -450,6 +458,12 @@ function ScopeMenu({
   onCreate: () => void;
   onRename: (scope: ScopeDescriptor) => void;
 }) {
+  const t = messages[language];
+  const statusId = useId();
+  const search = useRef<HTMLInputElement>(null);
+  const results = useRef<HTMLDivElement>(null);
+  const nextFocus = useRef<number | null>(null);
+  const [query, setQuery] = useState("");
   const [request, setRequest] = useState<{ cursor: string | null }>();
   const [paginationPending, setPaginationPending] = useState(false);
   const [page, setPage] = useState<ScopePage>();
@@ -459,28 +473,43 @@ function ScopeMenu({
     let current = true;
     const cursor = request?.cursor ?? null;
     setError(null);
-    void desktopApi.scopes(generation, "", cursor).then(
-      (next) => {
-        if (!current) return;
-        setPage((previous) =>
-          cursor && previous
-            ? { ...next, items: appendScopes(previous.items, next.items) }
-            : next,
-        );
-        setPaginationPending(false);
-      },
-      (reason: unknown) => {
-        if (current) {
+    const load = () =>
+      desktopApi.scopes(generation, query, cursor).then(
+        (next) => {
+          if (!current) return;
+          setPage((previous) => ({
+            ...next,
+            items: appendScopes(
+              cursor && previous ? previous.items : [],
+              next.items,
+            ),
+          }));
+          setPaginationPending(false);
+        },
+        (reason: unknown) => {
+          if (!current) return;
           setError(reason);
           setPaginationPending(false);
-        }
-        if (onState) void refreshConnectionState(onState);
-      },
-    );
+          if (onState) void refreshConnectionState(onState);
+        },
+      );
+    const timer = query && !request ? window.setTimeout(load, 200) : undefined;
+    if (timer === undefined) void load();
     return () => {
+      window.clearTimeout(timer);
       current = false;
     };
-  }, [request, generation, list, onState, preview]);
+  }, [query, request, generation, list, onState, preview]);
+
+  useLayoutEffect(() => {
+    const index = nextFocus.current;
+    nextFocus.current = null;
+    if (index != null && document.activeElement === search.current) {
+      results.current
+        ?.querySelectorAll<HTMLElement>('[role="menuitemradio"]')
+        [index]?.focus();
+    }
+  }, [page]);
 
   const nextCursor = page?.next_cursor;
   // Keep page-one recovery available if the restart itself also fails.
@@ -489,7 +518,7 @@ function ScopeMenu({
     (request?.cursor === null && (paginationPending || error != null));
   const scopes = preview ? previewScopes(language) : (page?.items ?? []);
   let choices = scopes;
-  if (active) {
+  if (active && !query) {
     choices = scopes.some((scope) => scope.scope_id === active.scope_id)
       ? scopes.map((scope) =>
           scope.scope_id === active.scope_id ? active : scope,
@@ -498,89 +527,176 @@ function ScopeMenu({
   }
   const showRename = !!active && canRename;
   const showActions = showRename || canCreate;
+  const denied = connectionErrorCode(error) === "forbidden";
+  const retry = error != null && !page && !denied;
+  let status: string | undefined;
+  if (!preview) {
+    if (!list) status = t.spaceListUnavailable;
+    else if (error != null) status = connectionError(error, language);
+    else if (!page) status = t.loadingScopes;
+    else if (!page.items.length)
+      status = query ? t.noMatchingSpaces : t.noSpaces;
+  }
+
+  function menuItems() {
+    return results.current?.querySelectorAll<HTMLElement>(
+      '[role^="menuitem"]:not([aria-disabled="true"]):not(:disabled)',
+    );
+  }
+
+  function keepSearchFocus(event: PointerEvent) {
+    if (document.activeElement === search.current) event.preventDefault();
+  }
 
   return (
     <>
-      <DropdownMenuRadioGroup
-        value={active?.scope_id ?? ""}
-        onValueChange={onSelect}
-      >
-        {choices.map((scope) => (
-          <DropdownMenuRadioItem
-            key={scope.scope_id}
-            value={scope.scope_id}
-            className="menu-item"
-          >
-            <span className="min-w-0">
-              <span className="block">{scope.title}</span>
-              {!preview && (
-                <small className="block break-all">{scope.scope_id}</small>
-              )}
-            </span>
-          </DropdownMenuRadioItem>
-        ))}
-      </DropdownMenuRadioGroup>
-      {error != null && (
-        <DropdownMenuItem disabled>
-          {connectionError(error, language)}
-        </DropdownMenuItem>
+      {list && !preview && (
+        <label className="grid shrink-0 gap-1 px-2 py-2 text-sm">
+          {t.searchSpaceTitle}
+          <Input
+            ref={search}
+            autoFocus
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={statusId}
+            value={query}
+            readOnly={denied}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setRequest(undefined);
+              setPage(undefined);
+              setPaginationPending(false);
+              setError(null);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") return;
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                results.current
+                  ?.querySelector<HTMLElement>('[role="menuitemradio"]')
+                  ?.click();
+              } else if (
+                event.key === "ArrowDown" ||
+                event.key === "ArrowUp" ||
+                event.key === "Tab"
+              ) {
+                event.preventDefault();
+                const items = menuItems();
+                if (!items?.length) return;
+                if (event.key === "ArrowUp") {
+                  items[(choices.length || items.length) - 1].focus();
+                } else {
+                  items[event.shiftKey ? items.length - 1 : 0].focus();
+                }
+              }
+            }}
+          />
+        </label>
       )}
-      {!preview && list && !page && error == null && (
-        <DropdownMenuItem disabled>
-          {messages[language].loadingScopes}
-        </DropdownMenuItem>
-      )}
-      {(restart || nextCursor) && (
-        <DropdownMenuItem
-          disabled={paginationPending}
-          aria-busy={paginationPending}
-          onSelect={(event) => {
+      <div
+        ref={results}
+        className="min-h-0 overflow-y-auto"
+        onPointerMoveCapture={keepSearchFocus}
+        onPointerOutCapture={keepSearchFocus}
+        onKeyDownCapture={(event) => {
+          if (!search.current) return;
+          if (event.key === "Tab") {
             event.preventDefault();
-            if (paginationPending) return;
-            setPaginationPending(true);
-            setRequest({ cursor: restart ? null : (nextCursor ?? null) });
-          }}
+            const items = Array.from(menuItems() ?? []);
+            const index = items.indexOf(event.target as HTMLElement);
+            (
+              items[index + (event.shiftKey ? -1 : 1)] ?? search.current
+            ).focus();
+          } else if (
+            event.key === "ArrowUp" &&
+            event.target === menuItems()?.[0]
+          ) {
+            event.preventDefault();
+            event.stopPropagation();
+            search.current.focus();
+          }
+        }}
+      >
+        <DropdownMenuRadioGroup
+          value={active?.scope_id ?? ""}
+          onValueChange={onSelect}
         >
-          {restart
-            ? messages[language].restartScopeSearch
-            : language === "zh"
-              ? "加载更多空间"
-              : "Load more spaces"}
-        </DropdownMenuItem>
-      )}
-      {onSelectById && (
-        <>
-          {(choices.length > 0 || list) && (
-            <DropdownMenuSeparator className="menu-separator" />
-          )}
-          <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
-            {messages[language].selectScopeById}
+          {choices.map((scope) => (
+            <DropdownMenuRadioItem
+              key={scope.scope_id}
+              value={scope.scope_id}
+              className="menu-item"
+            >
+              <span className="min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere]">
+                <span className="block">{scope.title}</span>
+                {!preview && (
+                  <small className="meta block">{scope.scope_id}</small>
+                )}
+              </span>
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+        <div aria-live="polite" id={statusId}>
+          {status && <DropdownMenuItem disabled>{status}</DropdownMenuItem>}
+        </div>
+        {!denied && (retry || restart || nextCursor) && (
+          <DropdownMenuItem
+            disabled={paginationPending}
+            aria-busy={paginationPending}
+            onSelect={(event) => {
+              event.preventDefault();
+              if (paginationPending) return;
+              nextFocus.current = restart || retry ? null : choices.length;
+              search.current?.focus();
+              setPaginationPending(true);
+              setRequest({ cursor: restart ? null : (nextCursor ?? null) });
+            }}
+          >
+            {retry
+              ? t.retryConnection
+              : restart
+                ? t.restartScopeSearch
+                : language === "zh"
+                  ? "加载更多空间"
+                  : "Load more spaces"}
           </DropdownMenuItem>
-        </>
-      )}
-      {showActions && (
-        <>
-          <DropdownMenuSeparator className="menu-separator" />
-          {showRename && active && (
-            <DropdownMenuItem
-              className="menu-item context-menu-action"
-              onSelect={() => onRename(active)}
-            >
-              <Pencil aria-hidden="true" />
-              {language === "zh" ? "重命名当前空间" : "Rename current space"}
+        )}
+        {onSelectById && (
+          <>
+            {(choices.length > 0 || list) && (
+              <DropdownMenuSeparator className="menu-separator" />
+            )}
+            <DropdownMenuItem className="menu-item" onSelect={onSelectById}>
+              {t.selectScopeById}
             </DropdownMenuItem>
-          )}
-          {canCreate && (
-            <DropdownMenuItem
-              className="menu-item context-menu-action"
-              onSelect={onCreate}
-            >
-              <Plus aria-hidden="true" />
-              {language === "zh" ? "创建记忆空间" : "Create memory space"}
-            </DropdownMenuItem>
-          )}
-        </>
-      )}
+          </>
+        )}
+        {showActions && (
+          <>
+            <DropdownMenuSeparator className="menu-separator" />
+            {showRename && active && (
+              <DropdownMenuItem
+                className="menu-item context-menu-action"
+                onSelect={() => onRename(active)}
+              >
+                <Pencil aria-hidden="true" />
+                {language === "zh" ? "重命名当前空间" : "Rename current space"}
+              </DropdownMenuItem>
+            )}
+            {canCreate && (
+              <DropdownMenuItem
+                className="menu-item context-menu-action"
+                onSelect={onCreate}
+              >
+                <Plus aria-hidden="true" />
+                {language === "zh" ? "创建记忆空间" : "Create memory space"}
+              </DropdownMenuItem>
+            )}
+          </>
+        )}
+      </div>
     </>
   );
 }

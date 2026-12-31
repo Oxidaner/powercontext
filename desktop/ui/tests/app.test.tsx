@@ -1025,6 +1025,12 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
     await user.keyboard("{Enter}");
     if (listing === "unqualified") {
       expect(desktopApi.scopes).not.toHaveBeenCalled();
+      expect(
+        screen.queryByRole("textbox", { name: "Search spaces by name" }),
+      ).toBeNull();
+      expect(
+        screen.getByText("This connection does not allow listing spaces."),
+      ).toBeTruthy();
     } else {
       expect(
         await screen.findByRole("menuitem", {
@@ -1038,6 +1044,12 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
     const exactAction = await screen.findByRole("menuitem", {
       name: "Select space by ID",
     });
+    if (listing === "unavailable") {
+      await user.tab();
+      expect(document.activeElement).toBe(
+        screen.getByRole("menuitem", { name: "Retry" }),
+      );
+    }
     await user.tab();
     expect(document.activeElement).toBe(exactAction);
     await user.keyboard("{Enter}");
@@ -1081,6 +1093,8 @@ test.each(["forbidden", "unavailable", "unqualified"] as const)(
       }),
     ).toBeTruthy();
     expect(desktopApi.selectScope).toHaveBeenLastCalledWith(2, scope.scope_id);
+    if (listing === "unqualified")
+      expect(desktopApi.scopes).not.toHaveBeenCalled();
   },
 );
 
@@ -1461,6 +1475,92 @@ test("deleting a saved profile leaves no startup context to restore", async () =
   });
   expect(desktopApi.check).not.toHaveBeenCalled();
   expect(desktopApi.selectScope).not.toHaveBeenCalled();
+});
+
+test("finds another page's namesake by title and opens the selected ID's overview", async () => {
+  globalThis.localStorage.setItem("desktop-language", "en");
+  const connected = connectedMemoryState();
+  const active = connected.active!;
+  active.report.supportedOperations.push(
+    "list_scopes",
+    "get_scope",
+    "get_stats",
+  );
+  const first = {
+    ...active.scope!,
+    title: "Release Assistant",
+    scope_id: "release-east",
+  };
+  const target = { ...first, scope_id: "release-west" };
+  const spaces = [
+    first,
+    ...Array.from({ length: 49 }, (_, index) => ({
+      ...first,
+      title: "Team " + index,
+      scope_id: "team-" + index,
+    })),
+    target,
+    active.scope!,
+  ];
+  vi.mocked(desktopApi.state).mockResolvedValue(connected);
+  vi.mocked(desktopApi.scopes).mockImplementation(async (_, query, cursor) => {
+    const matches = spaces.filter((space) => space.title.includes(query));
+    const start = Number(cursor);
+    return {
+      items: matches.slice(start, start + 50),
+      next_cursor: matches.length > start + 50 ? String(start + 50) : null,
+    };
+  });
+  vi.mocked(desktopApi.selectScope).mockResolvedValue({
+    ...connected,
+    generation: 2,
+    active: { ...active, generation: 2, scope: target },
+  });
+  vi.mocked(desktopApi.stats).mockImplementation(async (generation) =>
+    homeStatistics(generation === 1 ? active.scope!.scope_id : target.scope_id),
+  );
+  const user = userEvent.setup();
+  render(<App />);
+  expect(await screen.findByText(active.scope!.scope_id)).toBeTruthy();
+  screen
+    .getByRole("button", { name: "Current memory space: Original space" })
+    .focus();
+  await user.keyboard("{Enter}");
+  expect(await screen.findByText(first.scope_id)).toBeTruthy();
+  expect(screen.queryByText(target.scope_id)).toBeNull();
+  await user.keyboard("lease Assist");
+  const result = await screen.findByRole("menuitemradio", {
+    name: /Release Assistant release-west/,
+  });
+  expect(desktopApi.scopes).toHaveBeenCalledWith(1, "lease Assist", null);
+  expect(screen.getAllByRole("menuitemradio")).toHaveLength(2);
+  expect(
+    screen.getByRole("menuitemradio", {
+      name: /Release Assistant release-east/,
+    }),
+  ).toBeTruthy();
+  expect(desktopApi.selectScope).not.toHaveBeenCalled();
+  await user.click(result);
+  expect(desktopApi.selectScope).toHaveBeenCalledWith(1, target.scope_id);
+  const trigger = await screen.findByRole("button", {
+    name: "Current memory space: Release Assistant",
+  });
+  const overview = screen.getByRole("region", { name: "Usage performance" });
+  expect(await within(overview).findByText(target.scope_id)).toBeTruthy();
+  expect(within(overview).queryByText(active.scope!.scope_id)).toBeNull();
+  await user.click(trigger);
+  expect(
+    await screen.findByRole("menuitemradio", {
+      name: /release-west/,
+      checked: true,
+    }),
+  ).toBeTruthy();
+  expect(
+    await screen.findByRole("menuitemradio", {
+      name: /release-east/,
+      checked: false,
+    }),
+  ).toBeTruthy();
 });
 
 test("keeps a pending space page when Load More is clicked twice", async () => {
