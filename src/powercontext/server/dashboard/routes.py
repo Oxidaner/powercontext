@@ -19,17 +19,23 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoescape
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
 from powercontext.server.dashboard.api import DashboardAPI, ReadError, segment
 from powercontext.server.dashboard.content import RECORDS, load_content, load_profile, load_record, select_note
+from powercontext.server.dashboard.context_preview import (
+    ContextPreviewRequest,
+    PreviewEntryLimitError,
+    prepare_preview,
+    preview_entry_limit,
+)
 from powercontext.server.dashboard.markdown import handoff_markdown, profile_html
 from powercontext.server.dashboard.navigation import (
     collection_return,
@@ -380,6 +386,9 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "processing_show_topic_status": False,
         "automatic_status": [],
         "context_diagnostic": None,
+        "preview_entry_limit": preview_entry_limit(getattr(request.app.state, "application", None))
+        if page == "context-preview"
+        else None,
         "runtime_health": {},
         "runtime_configuration": None,
         "runtime_checked_at": None,
@@ -615,34 +624,23 @@ async def download_handoff(request: Request) -> Response:
     return render(request, ctx)
 
 
-class ContextPreview(BaseModel, extra="forbid", strict=True):
-    scope_id: str = Field(max_length=256, pattern=r"\S")
-    query: str = Field(max_length=8192, pattern=r"\S")
-    max_bytes: int = Field(ge=512, le=32768)
-    families: list[Literal["memory", "experience", "profile", "topic-memory"]] = Field(min_length=1, max_length=4)
-
-
 @router.post("/context-preview")
-async def preview_context(request: Request, preview: ContextPreview) -> Response:
+async def preview_context(request: Request) -> Response:
     headers = {"Cache-Control": "no-store"}
     if not same_origin(request):
         return Response(status_code=403, headers=headers)
-    sections = [
-        {"family": family, "limit": 2 if family == "memory" else 1}
-        for family in ("memory", "experience", "profile", "topic-memory")
-        if family in preview.families
-    ]
+    try:
+        preview = ContextPreviewRequest.model_validate_json(await request.body())
+    except ValidationError:
+        return Response(status_code=422, headers=headers)
     api = DashboardAPI(request)
     try:
-        prepared = await api.read(
-            "/v1/context/prepare",
-            {
-                "scope_id": preview.scope_id,
-                "query": preview.query,
-                "max_bytes": preview.max_bytes,
-                "include_receipt": True,
-                "assembly": {"format": "markdown", "sections": sections},
-            },
+        prepared = await prepare_preview(api, preview)
+    except PreviewEntryLimitError as error:
+        return JSONResponse(
+            {"error": "context_assembly_entry_limit", "max_entries": error.max_entries},
+            status_code=error.status,
+            headers=headers,
         )
     except ReadError as error:
         return Response(status_code=error.status, headers=headers)

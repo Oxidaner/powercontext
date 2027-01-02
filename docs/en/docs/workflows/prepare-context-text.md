@@ -13,10 +13,11 @@ Use an existing Scope that you can read; reading referenced Scopes also requires
 ## Preview in the Dashboard
 
 Select a Scope and open **Observation → Context preview** (`/dashboard/context-preview`). Enter a question, choose
-one or more types and set a budget of 512–32,768 bytes. The preview uses the displayed order: up to two Atomic
-Memories, one Experience, one Profile and one Topic Memory. Only **Prepare preview** runs retrieval. It may incur
-model usage charges and create diagnostic records containing the question and prepared text. It does not generate
-an answer, deliver context to a session or change defaults.
+one or more types and set a budget of 512–32,768 bytes. The preview uses the displayed order (`memory`, `experience`,
+`profile`, `topic-memory`), reserving one item per selected type and requesting a second Atomic Memory when the
+Server's assembly entry limit allows it. If the selected types exceed that limit, deselect types before submitting.
+Only **Prepare preview** runs retrieval. It may incur model usage charges and create diagnostic records containing
+the question and prepared text. It does not generate an answer, deliver context to a session or change defaults.
 
 To compare budgets, save a short release checklist and a longer release rollback procedure as two Atomic Memories
 in a test Scope. Select only **Atomic Memory**, ask “How do we release this project?” and submit at 4,096 bytes.
@@ -24,8 +25,11 @@ Use **Copy text** to keep the original result, then change only the budget to 51
 result; switching Scopes also resets the form.
 
 Compare the actual UTF-8 size and text. A smaller budget can shorten or omit whole items, or return no text.
-When available, the receipt lists source Scopes, exact revisions, truncation and grouped omission reasons and counts.
-Without a receipt, selection and omissions are unknown. You can still copy the exact returned text.
+When available, the receipt lists source Scopes, exact revisions, rendered bytes, truncation and omission reasons
+(with candidate counts for excluded items and `—` for `not_retrieved` family absence markers). An empty response
+explains a reported budget omission such as `no_fitting_truncation`, reports no matches only when completed searches
+support that conclusion, and otherwise states that no context was returned. Without a valid receipt, selection and
+omissions remain unknown while the exact returned text can still be copied.
 
 ## Select and order sections
 
