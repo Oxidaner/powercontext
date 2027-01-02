@@ -91,10 +91,17 @@ Compare the two hosted reports against their same-input deterministic results. V
 code manifest, endpoint digest and requested model ID. A versioned ID cannot guarantee immutable hosted weights.
 
 Both model candidates require `MIN_ANSWER_RATE = 0.8` on each split. Count non-fallback answers, including
-deliberate abstentions, among cases cleared by deterministic checks. Fresh and reused calibration require
-at least 20 of 24 answers. Incomplete calibration selects no configuration and never starts held-out calls.
-The 80% held-out minimum requires at least 29 of 36 answers for `adopt_advisory`. Below that minimum,
-an otherwise passing result becomes `not_assessed`. A `do_not_adopt` result stands.
+abstentions and deliberate `unknown` responses, among cases cleared by deterministic checks. Fresh and
+reused calibration require at least 20 of 24 answers. Incomplete calibration selects no configuration and
+never starts held-out calls. Calibration ranks configurations by the mean of the two effective error rates,
+breaking ties by lower false accusation rate. Both comparisons use exact fractions of the original counts.
+
+For `adopt_advisory` the model must answer at least 80% of eligible held-out cases (29 of 36 here) and
+decide at least 80% of eligible cases **in each category**. A case counts as decided if `coverage` is
+`adjudicated` or `advisory_flag` is true. This includes flagged Jev abstentions. Unflagged abstentions,
+`unknown` responses and fallbacks leave cases undecided.
+An otherwise passing run with a shortfall becomes `not_assessed`. The JSON and Markdown reasons give the
+count, eligible denominator and 80% minimum for each shortfall. A `do_not_adopt` result stands.
 
 A saved report must match the current inputs. Without one, a full run calibrates and freezes the winning
 configuration in memory before starting held-out requests.
@@ -102,8 +109,9 @@ configuration in memory before starting held-out requests.
 
 Every output path must be new. A sibling `.cases.jsonl` flushes each newly evaluated case, including bounded
 failures. An interrupted checkpoint alone cannot substitute for calibration. Authentication, credit and rate-limit
-errors stop calls. Only later cases requiring a model become `not_attempted`. Deterministic flags and verdicts
-remain intact. Reports exclude credentials, prompts, evidence bodies and raw responses. Exact reference IDs
+refusals stop calls and yield `not_assessed` on either split, even on the last eligible request. The held-out
+report names the refusal. Only later cases requiring a model become `not_attempted`. Deterministic flags and
+verdicts remain intact. Reports exclude credentials, prompts, evidence bodies and raw responses. Exact reference IDs
 remain visible. Calibration calls reused in a later report represent the original spend.
 
 Read `held_out.overall`, `by_category` and `by_language` alongside `deterministic_baseline`.

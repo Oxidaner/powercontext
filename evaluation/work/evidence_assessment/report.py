@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from fractions import Fraction
 from math import sqrt
 from statistics import mean, median
 from typing import Any
@@ -27,7 +28,8 @@ from .deterministic import assess_deterministic
 
 MAX_FALSE_ACCUSATION_RATE = 0.15
 MAX_MISSED_UNSUPPORTED_RATE = 0.25
-MIN_ANSWER_RATE = 0.8
+MIN_ANSWER_RATE = Fraction(4, 5)
+STOP_REASONS = {"credential_rejected", "insufficient_credit", "rate_limited"}
 SEMANTIC = (CaseCategory.TOO_BROAD, CaseCategory.PARTLY_TESTED, CaseCategory.CONTRADICTED)
 LIMITS = {
     "judged_false_accusation_rate": MAX_FALSE_ACCUSATION_RATE,
@@ -39,10 +41,31 @@ Rows = tuple[tuple[Case, Assessment], ...]
 Report = dict[str, Any]
 
 
+def _model_answers(rows: Rows) -> tuple[int, Rows]:
+    eligible = tuple((case, row) for case, row in rows if row.deterministic_checks == (Check.CLEAR,))
+    answered = sum(row.model_version is not None and not row.used_fallback for _, row in eligible)
+    return answered, eligible
+
+
 def has_enough_model_answers(rows: Rows) -> bool:
-    eligible = [row for _, row in rows if row.deterministic_checks == (Check.CLEAR,)]
-    answered = sum(row.model_version is not None and not row.used_fallback for row in eligible)
-    return bool(eligible) and answered / len(eligible) >= MIN_ANSWER_RATE
+    answered, eligible = _model_answers(rows)
+    return bool(eligible) and Fraction(answered, len(eligible)) >= MIN_ANSWER_RATE
+
+
+def _held_out_coverage_gaps(rows: Rows) -> list[str]:
+    answered, eligible = _model_answers(rows)
+    if not eligible:
+        return ["no eligible held-out cases"]
+    reasons = []
+    minimum = f"below the {float(MIN_ANSWER_RATE):.0%} minimum"
+    if Fraction(answered, len(eligible)) < MIN_ANSWER_RATE:
+        reasons.append(f"{answered} of {len(eligible)} eligible held-out cases answered, {minimum}")
+    for category in CaseCategory:
+        cases = [row for case, row in eligible if case.category == category]
+        decided = sum(row.coverage == "adjudicated" or row.advisory_flag for row in cases)
+        if cases and Fraction(decided, len(cases)) < MIN_ANSWER_RATE:
+            reasons.append(f"{category.value}: {decided} of {len(cases)} eligible held-out cases decided, {minimum}")
+    return reasons
 
 
 def _error(name: str, errors: int, rows: Rows) -> Report:
@@ -152,10 +175,13 @@ def calibration_grid(rows: Rows, candidate: Candidate) -> dict[str, Report]:
 
 
 def select_configuration(grid: dict[str, Report]) -> str:
-    def loss(key: str) -> tuple[float, float]:
+    def loss(key: str) -> tuple[Fraction, Fraction]:
         metrics = grid[key]
-        false_rate = metrics["false_accusation_rate"]
-        return (false_rate + metrics["effective_missed_unsupported_rate"]) / 2, false_rate
+        false_rate = Fraction(metrics["false_accusation"], metrics["false_accusation_denominator"])
+        miss_rate = Fraction(
+            metrics["effective_missed_unsupported"], metrics["effective_missed_unsupported_denominator"]
+        )
+        return (false_rate + miss_rate) / 2, false_rate
 
     return min(grid, key=loss)
 
@@ -180,6 +206,9 @@ def _decision(candidate: Candidate, measured: Report, reference: Report, rows: R
     overall = measured["overall"]
     if candidate == Candidate.DETERMINISTIC:
         return "not_assessed", ["deterministic comparator only"]
+    stop_reasons = STOP_REASONS.intersection(row.fallback_reason for _, row in rows)
+    if stop_reasons:
+        return "not_assessed", [f"held-out stopped after backend refusal ({', '.join(sorted(stop_reasons))})"]
     if overall["not_attempted"] or any(overall[k] is None for k in LIMITS):
         return "not_assessed", ["incomplete held-out run or missing adjudicated class"]
     reasons = [f"{name} {overall[name]:.6g} exceeds {limit}" for name, limit in LIMITS.items() if overall[name] > limit]
@@ -190,8 +219,8 @@ def _decision(candidate: Candidate, measured: Report, reference: Report, rows: R
             reasons.append(f"{category} effective miss rate {rate:.6g} did not improve on {baseline:.6g}")
     if reasons:
         return "do_not_adopt", reasons
-    if not has_enough_model_answers(rows):
-        return "not_assessed", ["incomplete held-out evaluation"]
+    if gaps := _held_out_coverage_gaps(rows):
+        return "not_assessed", gaps
     return "adopt_advisory", ["both limits met and effective misses reduced in all three semantic categories"]
 
 
@@ -217,6 +246,8 @@ def render_markdown_report(report: Report) -> str:
         *(f"- {reason}" for reason in report["decision_reasons"]),
         "",
         f"Limits are {MAX_FALSE_ACCUSATION_RATE:.0%} false accusations and {MAX_MISSED_UNSUPPORTED_RATE:.0%} misses. "
+        f"Among eligible held-out cases, adoption requires at least {float(MIN_ANSWER_RATE):.0%} answers overall "
+        "and the same minimum for decisions in each category. "
         "Brackets show 95% Wilson intervals.",
         "",
         "| Sample | N | Inputs | Adjudicated | False accusations (judged) | False accusations (effective) | Missed (judged) | Missed (effective) | Contradiction recall |",

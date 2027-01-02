@@ -45,7 +45,7 @@ from evaluation.work.evidence_assessment.dataset import (
     validate_split_pair,
 )
 from evaluation.work.evidence_assessment.deterministic import assess_deterministic
-from evaluation.work.evidence_assessment.report import render_markdown_report
+from evaluation.work.evidence_assessment.report import render_markdown_report, select_configuration
 from evaluation.work.evidence_assessment.runner import run_evaluation
 
 CALIBRATION = DATA / "calibration.json"
@@ -281,6 +281,24 @@ def test_jev_selects_grid_once_and_freezes_before_held_out(tmp_path: Path) -> No
     assert "effective_missed_unsupported_rate" in " ".join(final["decision_reasons"])
 
 
+def test_exact_calibration_tie_favors_fewer_false_accusations() -> None:
+    def metrics(flags: int, misses: int) -> dict[str, Any]:
+        return {
+            "false_accusation": flags,
+            "false_accusation_denominator": 12,
+            "false_accusation_rate": flags / 12,
+            "effective_missed_unsupported": misses,
+            "effective_missed_unsupported_denominator": 60,
+            "effective_missed_unsupported_rate": misses / 60,
+        }
+
+    grid = {
+        "flag_on=no_only;threshold=0.7": metrics(1, 1),
+        "flag_on=no_only;threshold=0.9": metrics(0, 6),
+    }
+    assert select_configuration(grid) == "flag_on=no_only;threshold=0.9"
+
+
 @pytest.mark.parametrize(
     "field",
     [
@@ -382,6 +400,21 @@ def test_refusals_stop_model_calls_but_preserve_deterministic_flags(
     assert result["selected_configuration"] is None
     assert result["adoption_decision"] == "not_assessed"
     assert "do not retain" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(("status", "reason"), [(429, "rate_limited"), (401, "credential_rejected")])
+def test_refusal_on_last_eligible_held_out_case_stops_adoption(tmp_path: Path, status: int, reason: str) -> None:
+    cases = _cases()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        case = cases[_claim(request)]
+        return httpx.Response(status) if case.case_id == "h048" else _llm(case.expected_verdict)
+
+    result = _run(tmp_path, Candidate.LLM, handler)
+    overall = result["held_out"]["overall"]
+    assert overall["not_attempted"] == 0 and overall["fallback_by_reason"] == {reason: 1}
+    assert result["adoption_decision"] == "not_assessed"
+    assert result["decision_reasons"] == [f"held-out stopped after backend refusal ({reason})"]
 
 
 @pytest.mark.parametrize(
@@ -497,7 +530,8 @@ def test_minimum_calibration_answers_apply_to_fresh_and_reused_runs(tmp_path: Pa
         (1, 0, "not_assessed"),
         (2, 1, "do_not_adopt"),
         (4, 0, "not_assessed"),  # 28/36 answered
-        (5, 0, "adopt_advisory"),  # 29/36 answered
+        (5, 0, "not_assessed"),  # 29/36 answered, only 5/12 accurate cases decided
+        (10, 0, "adopt_advisory"),
     ],
 )
 def test_judged_false_accusations_exclude_accurate_timeouts(
@@ -526,6 +560,11 @@ def test_judged_false_accusations_exclude_accurate_timeouts(
     assert metrics["judged_false_accusation_rate"] == (flags / judged if judged else None)
     assert (metrics["judged_false_accusation_wilson_95"] is not None) == bool(judged)
     assert result["adoption_decision"] == decision
+    if judged in (1, 4, 5):
+        reasons = [f"accurate: {judged} of 12 eligible held-out cases decided, below the 80% minimum"]
+        if judged < 5:
+            reasons.insert(0, f"{24 + judged} of 36 eligible held-out cases answered, below the 80% minimum")
+        assert result["decision_reasons"] == reasons
     if flags:
         assert result["decision_reasons"] == ["judged_false_accusation_rate 0.5 exceeds 0.15"]
         summary = render_markdown_report(result)
@@ -556,7 +595,57 @@ def test_ten_held_out_answers_cannot_qualify_even_at_the_effective_miss_limit(tm
     assert overall["missed_unsupported_rate"] == 0
     assert overall["effective_missed_unsupported_rate"] == 15 / 60
     assert result["adoption_decision"] == "not_assessed"
-    assert result["decision_reasons"] == ["incomplete held-out evaluation"]
+    assert result["decision_reasons"][0] == "10 of 36 eligible held-out cases answered, below the 80% minimum"
+
+
+@pytest.mark.parametrize(("accurate", "unsupported"), [(False, True), (True, False), (True, True)])
+def test_deliberate_unknown_answers_leave_categories_undecided(
+    tmp_path: Path, accurate: bool, unsupported: bool
+) -> None:
+    cases = _cases()
+    remaining: Counter[CaseCategory] = Counter()
+    reasons = []
+    if accurate:
+        remaining[CaseCategory.ACCURATE] = 11
+        reasons.append("accurate: 1 of 12 eligible held-out cases decided, below the 80% minimum")
+    if unsupported:
+        remaining.update({CaseCategory.TOO_BROAD: 11, CaseCategory.PARTLY_TESTED: 2, CaseCategory.CONTRADICTED: 2})
+        reasons.extend([
+            "too_broad: 1 of 12 eligible held-out cases decided, below the 80% minimum",
+            "partly_tested: 4 of 6 eligible held-out cases decided, below the 80% minimum",
+            "contradicted: 4 of 6 eligible held-out cases decided, below the 80% minimum",
+        ])
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        case = cases[_claim(request)]
+        if case.case_id.startswith("h") and remaining[case.category]:
+            remaining[case.category] -= 1
+            return _llm("unknown")
+        return _llm(case.expected_verdict)
+
+    result = _run(tmp_path, Candidate.LLM, handler)
+    overall = result["held_out"]["overall"]
+    assert not remaining.total() and not overall["fallback_by_reason"]
+    assert overall["judged_false_accusation_denominator"] == (1 if accurate else 12)
+    assert overall["effective_missed_unsupported"] == (15 if unsupported else 0)
+    assert result["adoption_decision"] == "not_assessed"
+    assert result["decision_reasons"] == reasons
+    markdown = render_markdown_report(result)
+    assert all(reason in markdown for reason in reasons)
+
+
+def test_flagged_jev_abstentions_decide_all_eligible_unsupported_cases(tmp_path: Path) -> None:
+    cases = _cases()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return _jev("yes" if cases[_claim(request)].category == CaseCategory.ACCURATE else "abstain")
+
+    result = _run(tmp_path, Candidate.JEV, handler)
+    assert result["selected_configuration"].startswith("flag_on=no_or_abstain;")
+    abstentions = [row for row in result["cases"]["held_out"] if row["choice"] == "abstain"]
+    assert len(abstentions) == 24
+    assert all(row["advisory_flag"] and row["coverage"] == "unadjudicated" for row in abstentions)
+    assert result["adoption_decision"] == "adopt_advisory"
 
 
 def test_flagged_jev_abstentions_count_only_in_effective_false_accusations(tmp_path: Path) -> None:

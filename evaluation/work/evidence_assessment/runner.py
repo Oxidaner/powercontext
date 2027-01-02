@@ -36,6 +36,7 @@ from .deterministic import assess_deterministic
 from .report import (
     LIMITS,
     MIN_ANSWER_RATE,
+    STOP_REASONS,
     Report,
     Rows,
     breakdown,
@@ -44,8 +45,6 @@ from .report import (
     held_out_report,
     select_configuration,
 )
-
-STOP_REASONS = {"credential_rejected", "insufficient_credit", "rate_limited"}
 
 
 def _identity(backend: Backend | None, dataset_id: str, hashes: dict[str, str]) -> Report:
@@ -76,8 +75,9 @@ def _identity(backend: Backend | None, dataset_id: str, hashes: dict[str, str]) 
         "endpoint_sha256": sha256(backend.endpoint.encode()).hexdigest() if backend else None,
         "policy_version": POLICY_VERSION,
         "decision_limits": LIMITS,
-        "min_calibration_answer_rate": MIN_ANSWER_RATE,
-        "min_held_out_answer_rate": MIN_ANSWER_RATE,
+        "min_calibration_answer_rate": float(MIN_ANSWER_RATE),
+        "min_held_out_answer_rate": float(MIN_ANSWER_RATE),
+        "min_held_out_decided_rate_per_category": float(MIN_ANSWER_RATE),
     }
 
 

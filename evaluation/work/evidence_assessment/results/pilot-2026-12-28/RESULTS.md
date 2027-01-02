@@ -30,7 +30,7 @@ The commit records Git HEAD at execution. The digest identifies the actual evalu
 including worktree changes. No live measurements were repeated with the current code. The archived reports
 reflect the original limits of 15% effective false accusations and 25% for both judged and effective misses,
 plus a strict reduction in effective misses for each semantic category. They predate the additional judged
-false accusation gate and the answer minimum on each split in the [current protocol](../../PROTOCOL.md).
+false accusation gate and the answer and decision minima in the [current protocol](../../PROTOCOL.md).
 The pilot's commit history does not independently establish when the limits were frozen.
 
 ## Which claims reached the models?
@@ -63,15 +63,23 @@ Judged rates exclude unknowns and Jev abstentions. Effective rates include every
 including fallback. The deterministic candidate recorded `not_assessed`. Both hosted candidates recorded
 `adopt_advisory` under the pilot rule.
 
-Replaying the archived answers offline through the current `held_out_report()` still yields `adopt_advisory`
-for both models. Both pass the judged false accusation limit and the 80% held-out answer minimum.
-Jev answered 36/36 eligible cases (100%), including abstentions, and Qwen answered 32/36 (88.9%).
-
 | Candidate | Adjudicated | Effective false accusations | Judged misses | Effective misses | Contradiction recall |
 | --- | ---: | --- | --- | --- | ---: |
 | Deterministic | 48/72 | 0/12 (0.0%) [0.0%, 24.2%] | 24/36 (66.7%) [50.3%, 79.8%] | 24/60 (40.0%) [28.6%, 52.6%] | 6/12 |
 | Jev | 36/72 | 1/12 (8.3%) [1.5%, 35.4%] | 3/29 (10.3%) [3.6%, 26.4%] | 9/60 (15.0%) [8.1%, 26.1%] | 12/12 |
 | Qwen | 44/72 | 0/12 (0.0%) [0.0%, 24.2%] | 0/33 (0.0%) [0.0%, 10.4%] | 3/60 (5.0%) [1.7%, 13.7%] | 12/12 |
+
+### Offline replay under the current protocol
+
+Replaying the archived answers through `held_out_report()` yields **`not_assessed` for both models**.
+Both clear the 80% overall answer minimum. Each falls below the 80% decision minimum in at least one
+category, shown in bold. Only cases that passed deterministic checks enter these denominators. A case
+counts as decided if adjudicated or flagged, including Jev's flagged abstention on `h001`.
+
+| Model | Answered | Decided `accurate` | Decided `too_broad` | Decided `partly_tested` | Decided `contradicted` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `jev-1.13.0` | 36/36 (100%) | **8/12 (66.7%)** | **6/12 (50%)** | 6/6 | 6/6 |
+| `qwen-plus` | 32/36 (88.9%) | 11/12 | 12/12 | **3/6 (50%)** | 6/6 |
 
 ### Effective errors by category
 
@@ -138,9 +146,9 @@ eligible case. Deterministic checks made zero requests and consumed zero tokens.
 ### Provider charges and list-price estimates
 
 **Billed USD is unknown.** Neither provider returned a dollar charge. A known subtotal of zero with
-`cost_usd: null` leaves the bill unknown. Applying the [public list-price assumptions recorded for the
-pilot](https://github.com/oceanbase/powercontext/pull/3540) to calibration and held-out tokens once gives
-these estimates in the original currencies.
+`cost_usd: null` leaves the bill unknown. The estimates use the public list prices for
+[`jev-1.13.0`](https://docs.typesafe.ai/models) and [`qwen-plus`](https://help.aliyun.com/zh/model-studio/qwen-plus)
+read on 2026-12-28. They count calibration and held-out tokens once and retain the original currencies.
 
 | Model | Combined tokens in / out | Assumed price per million in / out | Estimated total |
 | --- | ---: | ---: | ---: |

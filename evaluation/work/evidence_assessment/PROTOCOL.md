@@ -9,9 +9,9 @@ transfer, edits an Artifact, upgrades a declaration, changes a check status or c
 ## Scope of the decision rule
 
 The [archived pilot](results/pilot-2026-12-28/RESULTS.md) used an all-accurate false accusation limit and
-both miss limits below. Its reports predate the judged false accusation gate and the 80% answer minimum
-on each split. The pilot's `adopt_advisory` flags do not decide runtime integration. The following rules
-govern current runs.
+both miss limits below. Its reports predate the judged false accusation gate and the 80% minima for
+answers and decisions. The pilot's `adopt_advisory` flags do not decide runtime integration. The following
+rules govern current runs.
 
 - `MAX_FALSE_ACCUSATION_RATE = 0.15` applies separately to flags among adjudicated accurate cases
   (`judged_false_accusation_rate`) and flags among all accurate cases (`false_accusation_rate`). Exclude
@@ -22,13 +22,19 @@ govern current runs.
 - A candidate with a model must also lower the effective miss rate **in each** of `too_broad`,
   `partly_tested` and `contradicted` compared with deterministic checks on the identical held-out cases.
   A tie in any category fails. Correct deterministic flags are kept for all candidates.
-- The deterministic comparator, calibration alone, unattempted cases and missing denominators (including
-  no adjudicated accurate claims) yield `not_assessed`. Keep held-out cases out of configuration selection.
+- The deterministic comparator, calibration alone, backend refusals, unattempted cases and missing
+  denominators (including no adjudicated accurate claims) yield `not_assessed`. Keep held-out cases
+  out of configuration selection.
 - Compare unrounded point estimates. Equality with an error limit passes. Exceeding a limit or failing to
   improve in any semantic category yields **`do_not_adopt`**, even when few model calls succeeded.
-- Only then check the held-out answer rate. A model must return non-fallback answers on at least 80% of
-  eligible held-out cases (29 of 36 here) to receive `adopt_advisory`. A lower rate or no eligible cases
-  yields `not_assessed`.
+- Only then check held-out coverage. For `adopt_advisory`, require answers on at least 80% of all eligible
+  cases (29 of 36 here) and decisions on at least 80% **within each category** with eligible cases.
+  Eligibility requires `no_deterministic_gap`. Count a case once as decided if `coverage` is `adjudicated`
+  or `advisory_flag` is true. Thus a flagged Jev abstention counts as decided. An unflagged abstention,
+  a deliberate `unknown` or a fallback leaves the case undecided.
+- No eligible cases or a coverage shortfall yields `not_assessed`. List the overall shortfall first,
+  then every failing category in `CaseCategory` order. Each shortfall gives the observed count, eligible
+  denominator and 80% minimum. Categories handled entirely by deterministic checks have no model minimum.
 
 ## Input design and labels
 
@@ -85,22 +91,27 @@ baseline on Handoff fixtures beyond what structural checks alone could establish
    insufficient_to_judge. Unknown is unadjudicated and unflagged.
 
 Use one call per eligible case, no retries. Both model candidates use `MIN_ANSWER_RATE = 0.8` separately
-on calibration and held-out data. Divide non-fallback answers by all cases cleared by deterministic checks.
-A deliberate abstention counts as an answer but remains unadjudicated. The pilot fixtures require answers
+on calibration and held-out data. Compare answer and decision ratios to the exact fraction `4/5`.
+Divide non-fallback answers by all cases cleared by deterministic checks. Deliberate abstentions and valid
+`unknown` responses count as answers and remain unadjudicated. The pilot fixtures require answers
 on at least 20 of 24 eligible calibration cases. If calibration stops, has no eligible cases or falls below
 the minimum, report `incomplete calibration`, select no winner and skip held-out calls. Apply the same
 test to saved calibration rows before reuse. The deterministic candidate requires no model.
 
-Minimize the mean of effective false accusation and effective miss rates on calibration. Break ties by lower
-effective false accusation, higher threshold, then no_only. Freeze the winner before any held-out calls.
+Minimize the mean of effective false accusation and effective miss rates on calibration. Compute the mean
+and compare false accusation rates using exact fractions from integer counts and denominators. Break ties
+by lower effective false accusation, higher threshold, then `no_only`. Freeze the winner before held-out calls.
 The baseline and general judge each have one fixed configuration. A saved calibration must bind both dataset
 hashes, code manifest, policy, candidate, endpoint and model. Reject partial reports and held-out reports.
 Checkpoints retain the unthresholded answer during calibration. The aggregate report applies the frozen flag rule.
 
 Timeouts, HTTP failures and invalid answers fail open to unknown, unadjudicated, no flag. Authentication,
-credit and rate-limit refusals stop further requests. Only subsequent cases requiring a model become
-`not_attempted`. Deterministic checks continue and retain their flags and verdicts. Do not extrapolate
-from partial runs. Input coverage counts complete, aligned citations. Adjudication coverage counts
+credit and rate-limit refusals (HTTP 401, 402, 403 or 429) stop further requests on either split and yield
+`not_assessed` even on the last eligible case. A refusal during calibration prevents selection. On held-out
+data the report names the refusal before checking errors or coverage. Only subsequent cases requiring a
+model become `not_attempted`. Deterministic checks continue and retain their flags and verdicts.
+
+Do not extrapolate from partial runs. Input coverage counts complete, aligned citations. Adjudication coverage counts
 substantive outcomes including deterministic decisions. Contradiction recall requires a flagged contradicts
 verdict among all contradictions. Report two-sided 95% Wilson intervals for error rates on independent cases,
 suppressing them for repeated groups. Small samples make these intervals wide.
