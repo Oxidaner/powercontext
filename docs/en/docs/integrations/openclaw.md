@@ -63,6 +63,14 @@ both default to `true` and operate independently; restart the gateway after conf
 Automatic capture excludes group, channel and incognito sessions. `captureMaxChars` defaults to `4000`
 (range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.
+
+At `agent_end` and `before_compaction`, capture checks the full latest user text for credentials before filtering
+or truncating it. For both strings and text blocks, it removes standalone `HEARTBEAT_OK` and `NO_REPLY` lines,
+recognized OpenClaw timestamps, fenced JSON metadata and complete injected context blocks. It ignores tool blocks
+and assistant replies. If nothing remains, it sends no Source and never falls back to an earlier question.
+Quoted markers, fenced code and ordinary questions such as `Why does it return HEARTBEAT_OK?` are preserved.
+This filter does not change recall queries.
+
 Automatic recall and capture follow the [automatic prompt privacy](index.md#automatic-prompt-privacy) policy.
 Recognized credentials are credential assignments such as `api_key=…` or `password: …`, `Authorization` and
 `Cookie` headers, bearer and provider tokens, private keys, and the token in the configured `tokenEnv` variable.
