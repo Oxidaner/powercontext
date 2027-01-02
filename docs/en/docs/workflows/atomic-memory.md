@@ -26,8 +26,9 @@ If a refresh fails or progress is missing or inconsistent, the panel marks the l
 to resume checking the same target. A cursor at or beyond the target means completion, even when you start.
 A pause alone does not indicate a block. Check the execution and failure details for retry information.
 
-**Cancel** stops tracking without stopping processing. The target belongs to this page in this tab only.
-Switching Scopes, leaving or reloading the page, or losing access clears it.
+**Cancel** stops tracking without stopping processing. The target belongs to this page in this tab only:
+selecting memories, searching, or filtering within the same Scope keeps the target, while switching Scopes,
+leaving or reloading the page, or losing access clears it.
 
 ## Create, read and replace
 
