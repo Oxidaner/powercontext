@@ -12,19 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the Dream history index and optional Gateway and vector backfill state."""
+"""Install the Dream history index, access relationship indexes, and optional Gateway and vector backfill state."""
 
 import json
 from pathlib import Path
 
 from alembic import context, op
 
-revision = "000"
+revision = "v1_6_5"
 down_revision = "v1_6_4"
 
 
 def upgrade():
-    resource = Path(__file__).parents[1] / "schemas/sqlite-000.json"
+    resource = Path(__file__).parents[1] / "schemas/sqlite-v1_6_5.json"
     payload = json.loads(resource.read_text(encoding="utf-8"))
     for statement in payload["statements"]:
         op.get_bind().exec_driver_sql(statement)

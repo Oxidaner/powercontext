@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Install the Dream history index and optional Gateway and vector backfill state."""
+"""Install the Dream history index, access relationship indexes, and optional Gateway and vector backfill state."""
 
 from alembic import context
 
-revision = "000"
+revision = "v1_6_5"
 down_revision = "v1_6_4"
 
 
