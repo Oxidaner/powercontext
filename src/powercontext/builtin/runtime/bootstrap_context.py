@@ -24,11 +24,28 @@ from dataclasses import dataclass, replace
 from powercontext.builtin.runtime.models import BootstrapContextItem
 from powercontext.builtin.runtime.prepared_text import TRUST_POLICY
 
+BOOTSTRAP_TAG = "bootstrap-context"
+_SECRET_MEMORY_KIND_MARKERS = (
+    "secret",
+    "credential",
+    "password",
+    "token",
+    "apikey",
+    "accesskey",
+    "privatekey",
+)
 _BEGIN_MARKER = "BEGIN_POWERCONTEXT_BOOTSTRAP_CONTEXT_V1"
 _END_MARKER = "END_POWERCONTEXT_BOOTSTRAP_CONTEXT_V1"
 _MAX_ITEM_BODY_BYTES = 2000
 _MIN_TRUNCATED_BODY_BYTES = 64
 _TRUNCATION_MARKER = "…"
+
+
+def bootstrap_excludes_kind(kind: str) -> bool:
+    """Return whether a memory kind is excluded from session startup context."""
+
+    compact = "".join(character for character in kind.casefold() if character.isalnum())
+    return any(marker in compact for marker in _SECRET_MEMORY_KIND_MARKERS)
 
 
 @dataclass(frozen=True)

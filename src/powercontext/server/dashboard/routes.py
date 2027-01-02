@@ -55,7 +55,13 @@ from powercontext.server.dashboard.prompts_editor import (
 )
 from powercontext.server.dashboard.review import load_review, load_review_inspection, submit_review
 from powercontext.server.dashboard.session import login_response, same_origin
-from powercontext.server.dashboard.startup import load_startup_selection, update_startup_selection
+from powercontext.server.dashboard.startup import (
+    STARTUP_ERRORS,
+    STARTUP_MAX_BODY_BYTES,
+    load_startup_selection,
+    update_startup_selection,
+    valid_startup_target,
+)
 
 ROOT = Path(__file__).parent
 LABELS = CATALOGS["zh"]
@@ -368,7 +374,13 @@ def initial_context(request: Request, page: str) -> dict[str, Any]:
         "home_changes": [],
         "work_followup": [],
         "selected_note": None,
-        "startup_error": request.query_params.get("startup_error"),
+        "startup_error": request.query_params.get("startup_error")
+        if request.query_params.get("startup_error") in STARTUP_ERRORS
+        else None,
+        "startup_read_error": None,
+        "startup_excluded": False,
+        "startup_ordinary_tags": [],
+        "startup_action_url": None,
         "requested_note": request.query_params.get("artifact") if page == "notes" else None,
         "notes_pager": None,
         "notes_page_size": PAGE_SIZE,
@@ -625,17 +637,32 @@ async def change_startup_selection(
 ) -> Response:
     if not same_origin(request):
         return HTMLResponse(status_code=403)
+    if len(await request.body()) > STARTUP_MAX_BODY_BYTES:
+        return HTMLResponse(status_code=413)
     form = await request.form()
     action, etag = form.get("action"), form.get("etag")
-    if action not in ("add", "remove") or not isinstance(etag, str) or not etag:
+    if (
+        not valid_startup_target(scope, artifact)
+        or action not in ("add", "remove")
+        or not isinstance(etag, str)
+        or not 1 <= len(etag) <= 256
+    ):
         return HTMLResponse(status_code=422)
     api = DashboardAPI(request)
     try:
         error = await update_startup_selection(api, scope, artifact, revision, etag, add=action == "add")
+    except ReadError as exc:
+        if exc.status == 401:
+            return login_response(request=request)
+        error = "read"
     finally:
         await api.client.aclose()
     ctx = initial_context(request, "notes")
-    return RedirectResponse(ctx["link"](artifact=artifact, revision=revision, startup_error=error), status_code=303)
+    return RedirectResponse(
+        ctx["link"](artifact=artifact, revision=revision, startup_error=error),
+        status_code=303,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.post("/rollback")

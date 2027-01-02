@@ -31,9 +31,12 @@ or creates a content revision. The selection follows later revisions of the same
 or sensitive content, and remember that other Scopes can reference this Scope directly.
 
 Selection makes the memory a candidate, not a guarantee of injection. The host must opt in separately.
-Permissions, the six-memory limit and the byte budget still apply. Viewers can check the status but cannot
-change it. A failed read means the status is unknown. If another window edits the tags before you confirm,
-the Dashboard preserves those changes. Choose **Reload** and review the selection again.
+Permissions, the six-memory limit and the byte budget still apply, and sensitive memory kinds remain excluded.
+Historical revisions and inactive memories cannot be edited as the current active revision. Viewers can check
+the status but cannot change it. A failed read means the status is unknown. After confirmation, the Dashboard
+re-reads the tags and revision state to verify the change. If another window edits the tags before you confirm,
+the Dashboard preserves those changes. Choose **Reload** and review the selection again. If verification fails
+after an update, reload to check whether the change was saved before retrying.
 
 To verify, use an isolated Scope with full permissions and a memory “Run tests with `make test`” tagged
 `Build`. Send `POST /v1/context/bootstrap` before adding, after adding and after removing the selection.
