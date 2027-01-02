@@ -307,7 +307,7 @@ describe.each(["agent_end", "before_compaction"])("automatic capture at %s", (bo
     expect(harness.capturedContent).toEqual(["User: " + coffee]);
   });
 
-  it.each(["```HEARTBEAT_OK```", "~~~HEARTBEAT_OK~~~"])(
+  it.each(["```HEARTBEAT_OK```", "```HEARTBEAT_OK``` is a token.", "````a ``` run````"])(
     "preserves inline %s without shielding subsequent host content", async (inline) => {
       const harness = createLifecycleHarness();
       const content = [
@@ -317,6 +317,25 @@ describe.each(["agent_end", "before_compaction"])("automatic capture at %s", (bo
       expect(harness.capturedContent).toEqual(["User: " + inline]);
     },
   );
+
+  it("skips heartbeat triggers and synthetic memory-flush placeholders while keeping user-authored text", async () => {
+    const harness = createLifecycleHarness();
+    const capture = harness.hooks.get(boundary)!;
+    await capture(
+      { success: true, messages: [{ role: "user", content: "Check the release queue." }] },
+      { ...context, trigger: "heartbeat" },
+    );
+    await capture(
+      { success: true, messages: [{ role: "user", content: "Continue the OpenClaw runtime event." }] },
+      { ...context, trigger: "memory" },
+    );
+    expect(harness.capturedContent).toEqual([]);
+    await capture(
+      { success: true, messages: [{ role: "user", content: "Continue the OpenClaw runtime event." }] },
+      { ...context, trigger: "user" },
+    );
+    expect(harness.capturedContent).toEqual(["User: Continue the OpenClaw runtime event."]);
+  });
 
   it("preserves quoted markers, code, whitespace and ambiguous host text verbatim", async () => {
     const harness = createLifecycleHarness();

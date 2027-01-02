@@ -56,7 +56,7 @@ openclaw
 
 ### 捕获边界与隐私策略
 
-在 `agent_end` 和 `before_compaction` 时，插件先检查最新用户文本全文是否包含凭据，再过滤和截断。无论输入是字符串还是文本块，插件都会移除独占一行的 `HEARTBEAT_OK` 和 `NO_REPLY`、可识别的 OpenClaw 时间戳、代码围栏中的 JSON 元数据和完整的注入上下文块。插件忽略工具块和助手回复。如果没有剩余文本，插件不会发送 Source，也不会回退到之前的问题。引号中的标记、围栏代码块以及 `Why does it return HEARTBEAT_OK?` 这样的普通问题会原样保留。此过滤不影响召回查询。
+在 `agent_end` 和 `before_compaction` 时，自动捕获会先检查最新用户消息全文是否包含凭据，再执行过滤和截断，并跳过由 OpenClaw 发起的心跳轮次（`trigger: "heartbeat"`）以及内存刷新时的合成占位消息（`trigger: "memory"`）。无论输入是纯字符串还是文本块，插件都会移除独占一行的 `HEARTBEAT_OK`、`NO_REPLY` 以及 `[OpenClaw heartbeat poll]` 等宿主轮次占位符、消息开头可识别的 OpenClaw 时间戳、可识别的 `Current time:` / `Reference UTC:` 时钟块、带标记或旧版代码围栏 JSON 元数据块、可确认边界的托管 `media://inbound/` 附件包装（保留提取出的 `<file>` 正文），以及完整的注入记忆或历史准备上下文块（如 `<powercontext_memory>` 和 `BEGIN_POWERCONTEXT_PREPARED_TEXT_V1`）。例如，`HEARTBEAT_OK` 后接 `[Thu 2026-12-31 09:40 UTC] I only drink unsweetened coffee.` 会捕获为 `User: I only drink unsweetened coffee.`。插件忽略工具块和助手回复；若过滤后无剩余用户文本，则不发送 Source，也不会回退到更早的问题。`Why does it return HEARTBEAT_OK?` 这类普通问题、引号中的标记（含成对多行引文）、行内/围栏/缩进代码、正文内部空行以及不完整或含义不明的相似文本均原样保留。此过滤仅作用于自动捕获，不影响召回查询。
 
 - **会话与长度上限**：自动捕获排除 group、channel 和 incognito 会话。`captureMaxChars` 默认 `4000`（范围 `128`–`20000`）；加 `User: ` 前缀后的最新用户文本超限时按 JS 字符串长度截断，不上传完整 transcript。
 - **凭据脱敏与跳过**：遵循[自动 prompt 隐私策略](index.md#自动-prompt-隐私策略)，覆盖常见凭据赋值、`Authorization`/`Cookie` 请求头、Bearer 与服务商 token、私钥及 `tokenEnv` 凭据。召回查询截断前替换为 `[REDACTED]`；自动捕获截断前检查全文，命中即整条跳过。

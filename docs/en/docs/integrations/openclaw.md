@@ -64,12 +64,19 @@ Automatic capture excludes group, channel and incognito sessions. `captureMaxCha
 (range `128`–`20000`): the latest user text including the `User: ` prefix is **truncated**, not rejected,
 using JavaScript string length/slicing. This is not a UTF-8 byte limit or complete transcript synchronization.
 
-At `agent_end` and `before_compaction`, capture checks the full latest user text for credentials before filtering
-or truncating it. For both strings and text blocks, it removes standalone `HEARTBEAT_OK` and `NO_REPLY` lines,
-recognized OpenClaw timestamps, fenced JSON metadata and complete injected context blocks. It ignores tool blocks
-and assistant replies. If nothing remains, it sends no Source and never falls back to an earlier question.
-Quoted markers, fenced code and ordinary questions such as `Why does it return HEARTBEAT_OK?` are preserved.
-This filter does not change recall queries.
+At `agent_end` and `before_compaction`, automatic capture checks the full latest user message for credentials before
+filtering or truncating it, and skips OpenClaw-initiated heartbeat turns (`trigger: "heartbeat"`) as well as synthetic
+memory-flush placeholders (`trigger: "memory"`). For both plain strings and text blocks, it removes standalone
+`HEARTBEAT_OK`, `NO_REPLY`, and host turn placeholders such as `[OpenClaw heartbeat poll]`, leading recognized OpenClaw
+timestamps, recognized `Current time:` / `Reference UTC:` clock blocks, marked or legacy JSON metadata blocks, confirmed
+managed `media://inbound/` attachment envelopes (preserving extracted `<file>` contents), and complete injected memory
+or prepared historical context blocks (such as `<powercontext_memory>` and `BEGIN_POWERCONTEXT_PREPARED_TEXT_V1`).
+For example, `HEARTBEAT_OK` followed by `[Thu 2026-12-31 09:40 UTC] I only drink unsweetened coffee.` is captured as
+`User: I only drink unsweetened coffee.`. Tool blocks and assistant replies are excluded; if nothing remains, capture
+sends no Source and never falls back to an earlier question. Ordinary questions such as `Why does it return HEARTBEAT_OK?`,
+quoted markers (including balanced multi-line quotations), inline/fenced/indented code, interior blank lines, and
+incomplete or ambiguous lookalikes are preserved verbatim. This filter applies only to automatic capture and leaves
+recall queries unchanged.
 
 Automatic recall and capture follow the [automatic prompt privacy](index.md#automatic-prompt-privacy) policy.
 Recognized credentials are credential assignments such as `api_key=…` or `password: …`, `Authorization` and

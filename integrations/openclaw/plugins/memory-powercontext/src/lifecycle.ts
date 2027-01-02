@@ -378,6 +378,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     sessionKey?: string;
     activeProjectKeys?: readonly string[];
     channel?: string;
+    trigger?: string;
     messages: unknown[];
     eventIdentity: string;
     signal?: AbortSignal;
@@ -390,7 +391,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
     ) {
       return;
     }
-    const content = captureTranscript(params.messages, config.captureMaxChars, serverToken(config));
+    const content = captureTranscript(params.messages, config.captureMaxChars, serverToken(config), params.trigger);
     if (!content) {
       return;
     }
@@ -549,6 +550,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
         sessionKey: ctx.sessionKey,
         activeProjectKeys: ctx.activeProjectKeys ?? runProjects,
         channel: ctx.channel ?? ctx.messageProvider,
+        trigger: ctx.trigger,
         messages: event.messages,
         eventIdentity: lifecycleEventIdentity(event.messages, { runId: event.runId }),
       });
@@ -586,6 +588,7 @@ export function registerPowerContextLifecycle(api: OpenClawPluginApi, deps: Life
           sessionKey: ctx.sessionKey,
           activeProjectKeys,
           channel: ctx.channel ?? ctx.messageProvider,
+          trigger: ctx.trigger,
           messages: event.messages,
           eventIdentity: lifecycleEventIdentity(event.messages, {
             messageCount: event.messageCount,
